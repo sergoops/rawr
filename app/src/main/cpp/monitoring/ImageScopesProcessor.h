@@ -104,6 +104,9 @@ class ImageScopesProcessor final {
     void destroyReadback(ExposureStatsReadback& rb) noexcept;
     bool readReadback(ExposureStatsReadback& rb, void* out, size_t bytes);
     std::array<std::array<rawrcam::vulkan::OwnedImage, 3>, rawrcam::imaging::kRealtimeFramesInFlight> targets_{};
+    // A target that has never been rendered holds undefined contents, so the
+    // half-rate gate must not skip its first write.
+    std::array<std::array<bool, 3>, rawrcam::imaging::kRealtimeFramesInFlight> targetRendered_{};
 };
 
 }  // namespace rawrcam::monitoring

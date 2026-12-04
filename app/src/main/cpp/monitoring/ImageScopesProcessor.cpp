@@ -162,6 +162,7 @@ void ImageScopesProcessor::reset() noexcept {
     exposureStatsTimingBestNs_ = 0.0;
     exposureStatsTimingWorstNs_ = 0.0;
     exposureStatsTimingComplete_ = false;
+    targetRendered_ = {};
 
     if (device_ != VK_NULL_HANDLE) {
         for (auto& rb : exposureStatsReadback_) destroyReadback(rb);
@@ -189,6 +190,13 @@ void ImageScopesProcessor::record(VkCommandBuffer command, uint32_t frameSlot, V
             break;
         }
     if (!any && !measureExposureFeedback) return;
+    if (!renderScopes) {
+        for (uint32_t i = 0; i < state_.placements.size(); ++i)
+            if (state_.placements[i].type != ScopeType::None && !targetRendered_[frameSlot][i]) {
+                renderScopes = true;
+                break;
+            }
+    }
     exposureStatsReadback_[frameSlot].recorded = false;
     bool needsDisplay = measureExposureFeedback;
     if (renderScopes) {
@@ -233,6 +241,7 @@ void ImageScopesProcessor::record(VkCommandBuffer command, uint32_t frameSlot, V
     for (uint32_t i = 0; i < state_.placements.size(); ++i) {
         const auto type = state_.placements[i].type;
         if (type == ScopeType::None) continue;
+        targetRendered_[frameSlot][i] = true;
         image_scopes::ScopeRenderTarget target{targets_[frameSlot][i].view, VK_FORMAT_R8G8B8A8_UNORM,
                                                VK_IMAGE_LAYOUT_GENERAL, kRenderWidth, kRenderHeight};
         if (type == ScopeType::Waveform) {
