@@ -1,10 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <utility>
-#include <vector>
 
 namespace rawrcam::video {
 
@@ -18,7 +17,8 @@ public:
     void setCodecConfig(const uint8_t* data, size_t size) noexcept {
         forEachNal(data, size, [this](const uint8_t* nal, size_t length) {
             if (length < 3 || nalType(nal) != 34) return;
-            BitReader bits(unescape(nal + 2, length - 2));
+            std::array<uint8_t, 64> scratch{};
+            BitReader bits(scratch.data(), unescape(nal + 2, length - 2, scratch.data(), scratch.size()));
             bits.ue();  // pps_pic_parameter_set_id
             bits.ue();  // pps_seq_parameter_set_id
             bits.u(1);  // dependent_slice_segments_enabled_flag
@@ -33,7 +33,10 @@ public:
             if (type != Type::Unknown || length < 3) return;
             const int kind = nalType(nal);
             if (kind > 21) return;  // Not a VCL slice.
-            BitReader bits(unescape(nal + 2, std::min<size_t>(length - 2, 32)));
+            std::array<uint8_t, 32> scratch{};
+            BitReader bits(scratch.data(),
+                           unescape(nal + 2, std::min<size_t>(length - 2, scratch.size()), scratch.data(),
+                                    scratch.size()));
             if (bits.u(1) == 0) return;  // Only the first slice segment carries a full header we can read.
             if (kind >= 16) bits.u(1);  // no_output_of_prior_pics_flag (IRAP)
             bits.ue();                  // slice_pic_parameter_set_id
@@ -51,12 +54,12 @@ public:
 private:
     class BitReader {
     public:
-        explicit BitReader(std::vector<uint8_t> bytes) : bytes_(std::move(bytes)) {}
+        BitReader(const uint8_t* bytes, size_t size) noexcept : bytes_(bytes), size_(size) {}
         uint32_t u(int count) noexcept {
             uint32_t value = 0;
             for (int i = 0; i < count; ++i) {
                 const size_t byte = position_ >> 3;
-                const uint32_t bit = byte < bytes_.size() ? (bytes_[byte] >> (7 - (position_ & 7))) & 1u : 0u;
+                const uint32_t bit = byte < size_ ? (bytes_[byte] >> (7 - (position_ & 7))) & 1u : 0u;
                 value = (value << 1) | bit;
                 ++position_;
             }
@@ -69,25 +72,28 @@ private:
         }
 
     private:
-        std::vector<uint8_t> bytes_;
+        const uint8_t* bytes_;
+        size_t size_;
         size_t position_ = 0;
     };
 
     static int nalType(const uint8_t* nal) noexcept { return (nal[0] >> 1) & 0x3f; }
 
-    static std::vector<uint8_t> unescape(const uint8_t* data, size_t size) {
-        std::vector<uint8_t> out;
-        out.reserve(size);
+    // Writes the unescaped bytes into `out` and returns how many fit. Every
+    // header this parser reads is far below 64 bytes, so the fixed buffer is
+    // never the limiting factor in practice.
+    static size_t unescape(const uint8_t* data, size_t size, uint8_t* out, size_t capacity) noexcept {
+        size_t written = 0;
         int zeros = 0;
-        for (size_t i = 0; i < size; ++i) {
+        for (size_t i = 0; i < size && written < capacity; ++i) {
             if (zeros >= 2 && data[i] == 3) {
                 zeros = 0;
                 continue;
             }
             zeros = data[i] == 0 ? zeros + 1 : 0;
-            out.push_back(data[i]);
+            out[written++] = data[i];
         }
-        return out;
+        return written;
     }
 
     template <typename Visit>
