@@ -42,7 +42,8 @@ class ImageScopesProcessor final {
     void record(VkCommandBuffer command, uint32_t frameSlot, VkImageView displayView, VkImage displayImage,
                 uint32_t sourceQuarterTurns, bool measureExposureFeedback, uint32_t sourceWidth = 0,
                 uint32_t sourceHeight = 0,
-                image_scopes::SamplingMode sampling = image_scopes::SamplingMode::FullReference);
+                image_scopes::SamplingMode sampling = image_scopes::SamplingMode::FullReference,
+                bool renderScopes = true);
     // Scene key meter on the scene-linear rgba16f image (before render gain).
     // lumaWeights maps its RGB to luma; samples at/above clipLuma are clipped.
     // spot (normalized x0,y0,x1,y1 of the image; empty = none) meters only inside it.

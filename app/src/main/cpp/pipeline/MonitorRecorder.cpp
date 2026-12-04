@@ -107,8 +107,10 @@ void MonitorRecorder::recordOverlays(const MonitorFrame& in) const {
     if (in.diagnosticMode == 0u) {
         const uint32_t sourceQuarterTurns =
             rawrcam::geometry::presentationQuarterTurns(in.sensorOrientationDegrees, in.scopeDeviceRotationDegrees);
+        const bool renderScopes = (scopeFrameCounter_++ & 1u) == 0u;
         imageScopes_.record(in.command, in.slotIndex, in.tonemappedView, in.tonemappedImage, sourceQuarterTurns,
-                            in.renderedExposureFeedbackEnabled);
+                            in.renderedExposureFeedbackEnabled, 0, 0,
+                            image_scopes::SamplingMode::FullReference, renderScopes);
         performance_.markScopesDone(in.command, in.slotIndex);
         monitoringOverlay_.record(in.command, in.slotIndex, in.linearView, in.linearImage, in.tonemappedView,
                                   in.tonemappedImage, in.shadowLiftEv, in.blackPointEv);

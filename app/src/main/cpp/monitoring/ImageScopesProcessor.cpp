@@ -179,7 +179,8 @@ void ImageScopesProcessor::reset() noexcept {
 
 void ImageScopesProcessor::record(VkCommandBuffer command, uint32_t frameSlot, VkImageView displayView,
                                   VkImage displayImage, uint32_t sourceQuarterTurns, bool measureExposureFeedback,
-                                  uint32_t sourceWidth, uint32_t sourceHeight, image_scopes::SamplingMode sampling) {
+                                  uint32_t sourceWidth, uint32_t sourceHeight, image_scopes::SamplingMode sampling,
+                                  bool renderScopes) {
     if (!backend_ || frameSlot >= rawrcam::imaging::kRealtimeFramesInFlight) return;
     bool any = false;
     for (const auto& placement : state_.placements)
@@ -190,8 +191,10 @@ void ImageScopesProcessor::record(VkCommandBuffer command, uint32_t frameSlot, V
     if (!any && !measureExposureFeedback) return;
     exposureStatsReadback_[frameSlot].recorded = false;
     bool needsDisplay = measureExposureFeedback;
-    for (const auto& placement : state_.placements) {
-        needsDisplay |= placement.type == ScopeType::Waveform || placement.type == ScopeType::Vectorscope;
+    if (renderScopes) {
+        for (const auto& placement : state_.placements) {
+            needsDisplay |= placement.type == ScopeType::Waveform || placement.type == ScopeType::Vectorscope;
+        }
     }
     if (needsDisplay) computeWriteToComputeRead(command, displayImage);
     image_scopes::DisplayImageView input{displayView, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_GENERAL,
@@ -226,6 +229,7 @@ void ImageScopesProcessor::record(VkCommandBuffer command, uint32_t frameSlot, V
                              &host, 0, nullptr);
         exposureStatsReadback_[frameSlot].recorded = true;
     }
+    if (!renderScopes) return;  // Keep the previous targets on screen at half the update rate.
     for (uint32_t i = 0; i < state_.placements.size(); ++i) {
         const auto type = state_.placements[i].type;
         if (type == ScopeType::None) continue;
