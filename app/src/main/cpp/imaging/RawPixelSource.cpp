@@ -80,16 +80,32 @@ RawBlockUniformity rawBlockUniformity(const RawPixelSource& source, const RawCon
     // frame upscaled by pixel repetition makes every aligned block equal. Blocks
     // at black or white are flat either way and are skipped.
     const auto uniform = [&](uint32_t block, uint64_t* sampled) {
-        const uint32_t span = std::min<uint32_t>(1024u, std::min(source.width, source.height)) / 4u * 4u;
+        // A 512 px window is enough: pixel-repetition artefacts tile the whole
+        // frame, so a quarter of the old 1024 px area keeps the verdict while
+        // cutting the boundary wait after the AHB lock by 4x.
+        const uint32_t span = std::min<uint32_t>(512u, std::min(source.width, source.height)) / 4u * 4u;
         const uint32_t x0 = (source.width - span) / 2u / 4u * 4u, y0 = (source.height - span) / 2u / 4u * 4u;
+        const size_t rowLanes = source.rowStrideBytes / sizeof(uint16_t);
         uint64_t count = 0, equal = 0;
         for (uint32_t y = y0; y + block <= y0 + span; y += block) {
             for (uint32_t x = x0; x + block <= x0 + span; x += block) {
                 const uint16_t first = readRawPixel(source, x, y);
                 if (float(first) <= input.blackLevel || float(first) >= input.whiteLevel) continue;
                 bool same = true;
-                for (uint32_t dy = 0; dy < block && same; ++dy)
-                    for (uint32_t dx = 0; dx < block && same; ++dx) same = readRawPixel(source, x + dx, y + dy) == first;
+                if (source.format == RawPixelFormat::Raw16) {
+                    // Compare the 16-bit lanes in place instead of paying
+                    // readRawPixel's per-pixel memcpy.
+                    const auto* base = reinterpret_cast<const uint16_t*>(
+                                           source.base + static_cast<size_t>(y) * source.rowStrideBytes) +
+                                       x;
+                    for (uint32_t dy = 0; dy < block && same; ++dy)
+                        for (uint32_t dx = 0; dx < block && same; ++dx)
+                            same = base[static_cast<size_t>(dy) * rowLanes + dx] == first;
+                } else {
+                    for (uint32_t dy = 0; dy < block && same; ++dy)
+                        for (uint32_t dx = 0; dx < block && same; ++dx)
+                            same = readRawPixel(source, x + dx, y + dy) == first;
+                }
                 ++count;
                 if (same) ++equal;
             }
@@ -98,7 +114,9 @@ RawBlockUniformity rawBlockUniformity(const RawPixelSource& source, const RawCon
         return count ? double(equal) / double(count) : 0.0;
     };
     out.uniform2 = uniform(2u, &out.sampled);
-    out.uniform4 = uniform(4u, nullptr);
+    // Any uniform 4x4 block contains four uniform 2x2 blocks, so a low 2x2
+    // ratio already rules out upscaled4x; skip the second full scan.
+    out.uniform4 = out.uniform2 > 0.9 ? uniform(4u, nullptr) : 0.0;
     out.verdict = out.sampled < 64u              ? "flat"
                   : out.uniform4 > 0.9           ? "upscaled4x"
                   : out.uniform2 > 0.9           ? "upscaled2x"
