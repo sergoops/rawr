@@ -1,0 +1,82 @@
+{
+  "id": "vivo_s50_pro_mini",
+  "schema": 2,
+  "name": "vivo S50 Pro mini",
+  "version": 1,
+  "description": "Rear 1x/3x/uw lenses with the camera's own dynamic black and white levels. No full-size mode.",
+  "match": {
+    "models": ["V2527A"],
+    "verifiedModels": ["V2527A"],
+    "propertyPrefixes": {
+      "ro.vivo.product.model": "PD2527"
+    }
+  },
+  "lenses": [
+    {
+      "id": "uw",
+      "camera": {
+        "id": "3",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    },
+    {
+      "id": "1x",
+      "camera": {
+        "id": "0",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    },
+    {
+      "id": "3x",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "vendorKeys": [],
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        }
+      }
+    }
+  ]
+}
