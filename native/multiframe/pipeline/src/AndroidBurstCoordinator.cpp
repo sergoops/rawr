@@ -337,6 +337,13 @@ AndroidBurstCoordinator::ChunkTiming AndroidBurstCoordinator::executeChunk(std::
         pending_ = PendingSubmission{slot, queryCount, ms(recordEnd - begin), ms(submitEnd - submitBegin), stageMs,
                                      std::move(onComplete)};
     } catch (const std::exception& e) {
+        // A record failure must not strand the previous submission: join it so
+        // its GPU time is credited and its completion callbacks (frame releases)
+        // run. A join failure must not mask the original error.
+        try {
+            flushPending();
+        } catch (...) {
+        }
         throw std::runtime_error("multiframe chunk=" + std::to_string(chunkCode) +
                                  " frame=" + std::to_string(frameIndex) + ": " + e.what());
     }
@@ -569,19 +576,28 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
         recorder.recordPrepare(command_, true, frames[ref].raw.view, frames[ref].parameters);
     }, &timings.referencePrepareMs);
     if (initializeLayouts) layoutsInitialized_ = true;
-    if (rextureObserver_) rextureObserver_("base_prepare", ref, arena_);
+    if (rextureObserver_) {
+        flushPending();
+        rextureObserver_("base_prepare", ref, arena_);
+    }
     profiled(2u, ref, rextureDebug_ ? 5u : 4u, [&] {
         recorder.recordBaseKernel(command_, rextureDebug_);
         recorder.recordBaseTiles(command_);
     }, &timings.referenceStatsMs);
-    if (rextureObserver_) rextureObserver_("base_kernel", ref, arena_);
+    if (rextureObserver_) {
+        flushPending();
+        rextureObserver_("base_kernel", ref, arena_);
+    }
     // Fallback demosaic of the base: production runs it strip by strip inside the final pass; the verification build runs it
     // once on the whole frame here so that it can be dumped.
     if (rextureDebug_) {
         profiled(3u, ref, 6u, [&] {
             recorder.recordBaseDemosaic(command_, frames[ref].raw.view, frames[ref].parameters);
         }, &timings.referenceStatsMs);
-        if (rextureObserver_) rextureObserver_("base_demosaic", ref, arena_);
+        if (rextureObserver_) {
+            flushPending();
+            rextureObserver_("base_demosaic", ref, arena_);
+        }
     }
     bool samePairLevels = true;  // pair accumulation needs one black / white level set for the burst
     for (const auto& fr : frames)
@@ -726,8 +742,8 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
         for (const auto& kv : profGpu) std::fprintf(stderr, " %s=%.2f", kv.first.c_str(), kv.second);
         std::fprintf(stderr, "\n");
     }
-    if (rextureObserver_) rextureObserver_("final", ref, arena_);
     flushPending();
+    if (rextureObserver_) rextureObserver_("final", ref, arena_);
     timings.totalMs = std::chrono::duration<double, std::milli>(Clock::now() - runBegin).count();
     timings.chunkCount = chunkStats_.chunkCount;
     timings.chunkWallMs = chunkStats_.chunkWallMs;
