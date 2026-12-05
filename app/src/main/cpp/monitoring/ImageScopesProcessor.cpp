@@ -379,6 +379,7 @@ void ImageScopesProcessor::consumeExposureStatsTiming(uint32_t frameSlot) noexce
 }
 
 void ImageScopesProcessor::discardFrameSlot(uint32_t frameSlot) noexcept {
+    if (frameSlot < targetRendered_.size()) targetRendered_[frameSlot] = {};
     if (frameSlot < exposureStatsReadback_.size()) exposureStatsReadback_[frameSlot].recorded = false;
     if (frameSlot < sceneStatsReadback_.size()) sceneStatsReadback_[frameSlot].recorded = false;
     if (!backend_) return;

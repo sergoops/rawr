@@ -36,7 +36,18 @@ class ImageScopesProcessor final {
                     uint32_t queueFamilyIndex, float timestampPeriodNs, uint32_t inputWidth, uint32_t inputHeight,
                     Diagnostic diagnostic = {});
     void reset() noexcept;
-    void setPresentationState(const ScopePresentationState& state) noexcept { state_ = state; }
+    void setPresentationState(const ScopePresentationState& state) noexcept {
+        // A different scope type or variant needs its own first render; the
+        // half-rate gate must not reuse the previous target for a frame.
+        for (uint32_t i = 0; i < state_.placements.size(); ++i) {
+            if (state_.placements[i].type != state.placements[i].type ||
+                state_.placements[i].variant != state.placements[i].variant) {
+                targetRendered_ = {};
+                break;
+            }
+        }
+        state_ = state;
+    }
     [[nodiscard]] ScopePresentationState presentationState() const noexcept { return state_; }
 
     void record(VkCommandBuffer command, uint32_t frameSlot, VkImageView displayView, VkImage displayImage,
