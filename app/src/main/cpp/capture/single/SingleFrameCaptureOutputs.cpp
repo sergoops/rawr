@@ -127,6 +127,9 @@ bool SingleFrameCaptureOutputs::startJpeg(const SingleFrameDevelopResult& result
         jpegContext.output.ultraHdr.enabled && result.pixels.gainmapPixels && result.pixels.gainmapBytes > 0;
     bool writerAccepted = false;
     if (ultraHdr) {
+        // Carries the render-fence encoding range for the GPU fit; absent when
+        // the fit stage was skipped, in which case the writer fits on the CPU.
+        jpegContext.output.fittedGainMap = completed.fittedGainMap;
         writerAccepted = jpegWriter_.startUltraHdr(completed.requestId, result.pixels.pixels, result.pixels.bytes,
                                                    completed.width, completed.height, result.pixels.gainmapPixels,
                                                    result.pixels.gainmapBytes, result.pixels.gainmapWidth,

@@ -114,6 +114,15 @@ develop::rendered::RenderedStillContext makeSingleFrameRenderContext(
             }
         }
         rendered.diagnosticsEnabled = jpeg->develop.pipelineDiagnosticsEnabled;
+        // Encode the gain map on the GPU when this frame meets the fit stage's
+        // contract (same gate as the multiframe path): full-resolution map,
+        // linear gamma, positive offsets and ceiling, no diagnostics sampling,
+        // and a size the shader handles. Otherwise the writer keeps its CPU fit.
+        const auto& uh = jpeg->output.ultraHdr;
+        const uint64_t fitPixels = uint64_t(rendered.width) * rendered.height;
+        if (uh.enabled && uh.fullResMap && uh.gamma == 1.f && uh.gainMapMinLog2 == 0.f && uh.gainMapMaxLog2 > 0.f &&
+            uh.offsetSdr > 0.f && uh.offsetHdr > 0.f && !rendered.diagnosticsEnabled && fitPixels <= 13'000'000)
+            rendered.gainMapFitParams = uh;
         rendered.cfaPattern = captured.metadata.cameraContext->rawPreviewCfa;
         rendered.lensShading = develop::highlight::LensShadingMapSnapshot::fromMetadata(
             captured.metadata, jpeg->develop.lensShadingCorrectionEnabled);
