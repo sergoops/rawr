@@ -569,5 +569,6 @@ void VulkanExecutor::reset() noexcept {
         }
     device_ = VK_NULL_HANDLE;
     trace_ = false;
+    batchSlot_ = 0u;
 }
 }  // namespace rawr::raw_gpu_pipeline

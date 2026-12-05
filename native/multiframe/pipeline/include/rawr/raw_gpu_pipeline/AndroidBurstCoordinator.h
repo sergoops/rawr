@@ -209,15 +209,19 @@ class AndroidBurstCoordinator final {
     rawr::raw_merge_hdrplus_gpu::Config arenaHdrPlus_{};
     [[nodiscard]] bool arenaMatchesSelection() const noexcept;
     void initializeArenaLocked(VkPhysicalDevice physical, VkDevice device);
-    // One recorded submission; returns wall ms until submit and no intervals (they
-    // are read when the submission is joined). stageMs, when set, receives the GPU
-    // interval of the chunk (or its wall time when timestamps are unavailable).
+    // One recorded submission; returns wall ms (record + submit + fence wait) and no
+    // intervals (they are read when the submission is joined). stageMs, when set,
+    // receives the GPU interval of the chunk (or its wall time when timestamps are
+    // unavailable). onComplete runs once the chunk's GPU work has completed, so
+    // callers may release the frames it read there.
     using ChunkTiming = std::pair<double, std::vector<double>>;
     ChunkTiming executeChunk(std::uint32_t chunkCode, std::uint32_t frameIndex, std::uint32_t queryCount,
                              const std::function<void()>& record, double* stageMs = nullptr,
                              std::function<void()> onComplete = {});
     // Waits the in-flight submission, reads its timestamps and runs its callbacks.
     ChunkTiming flushPending();
+    // Joins every armed slot without replaying completion callbacks (teardown only:
+    // the run that owns them is being discarded).
     void waitSubmissionSlots() noexcept;
     void recordTimestamp(std::uint32_t query);
     bool estimateNoiseFromBurst(const std::vector<BurstFrame>& frames, std::uint32_t ref, const FrameLoad& frameLoad,
