@@ -36,13 +36,25 @@ class ImageScopesProcessor final {
                     uint32_t queueFamilyIndex, float timestampPeriodNs, uint32_t inputWidth, uint32_t inputHeight,
                     Diagnostic diagnostic = {});
     void reset() noexcept;
-    void setPresentationState(const ScopePresentationState& state) noexcept { state_ = state; }
+    void setPresentationState(const ScopePresentationState& state) noexcept {
+        // A different scope type or variant needs its own first render; the
+        // half-rate gate must not reuse the previous target for a frame.
+        for (uint32_t i = 0; i < state_.placements.size(); ++i) {
+            if (state_.placements[i].type != state.placements[i].type ||
+                state_.placements[i].variant != state.placements[i].variant) {
+                targetRendered_ = {};
+                break;
+            }
+        }
+        state_ = state;
+    }
     [[nodiscard]] ScopePresentationState presentationState() const noexcept { return state_; }
 
     void record(VkCommandBuffer command, uint32_t frameSlot, VkImageView displayView, VkImage displayImage,
                 uint32_t sourceQuarterTurns, bool measureExposureFeedback, uint32_t sourceWidth = 0,
                 uint32_t sourceHeight = 0,
-                image_scopes::SamplingMode sampling = image_scopes::SamplingMode::FullReference);
+                image_scopes::SamplingMode sampling = image_scopes::SamplingMode::FullReference,
+                bool renderScopes = true);
     // Scene key meter on the scene-linear rgba16f image (before render gain).
     // lumaWeights maps its RGB to luma; samples at/above clipLuma are clipped.
     // spot (normalized x0,y0,x1,y1 of the image; empty = none) meters only inside it.
@@ -103,6 +115,9 @@ class ImageScopesProcessor final {
     void destroyReadback(ExposureStatsReadback& rb) noexcept;
     bool readReadback(ExposureStatsReadback& rb, void* out, size_t bytes);
     std::array<std::array<rawrcam::vulkan::OwnedImage, 3>, rawrcam::imaging::kRealtimeFramesInFlight> targets_{};
+    // A target that has never been rendered holds undefined contents, so the
+    // half-rate gate must not skip its first write.
+    std::array<std::array<bool, 3>, rawrcam::imaging::kRealtimeFramesInFlight> targetRendered_{};
 };
 
 }  // namespace rawrcam::monitoring

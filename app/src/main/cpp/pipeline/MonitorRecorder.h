@@ -57,5 +57,8 @@ class MonitorRecorder final {
     monitoring::ImageScopesProcessor& imageScopes_;
     presentation::SwapchainRenderer& presentation_;
     diagnostics::GpuTimingTracker& performance_;
+    // Scope targets refresh at half the preview rate; exposure feedback stays
+    // per-frame because AE consumes it.
+    mutable uint32_t scopeFrameCounter_ = 0;
 };
 }  // namespace rawrcam::pipeline
