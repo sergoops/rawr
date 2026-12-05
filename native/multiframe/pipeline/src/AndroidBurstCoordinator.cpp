@@ -118,11 +118,16 @@ void AndroidBurstCoordinator::resetInfraLocked() noexcept {
     destroyHostBuffers();
     executor_.reset();
     if (device_ && timestampPool_) vkDestroyQueryPool(device_, timestampPool_, nullptr);
-    if (device_ && fence_) vkDestroyFence(device_, fence_, nullptr);
+    if (device_)
+        for (auto fence : fences_)
+            if (fence) vkDestroyFence(device_, fence, nullptr);
     if (device_ && commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
     commandPool_ = VK_NULL_HANDLE;
     command_ = VK_NULL_HANDLE;
-    fence_ = VK_NULL_HANDLE;
+    commands_[0] = commands_[1] = VK_NULL_HANDLE;
+    fences_[0] = fences_[1] = VK_NULL_HANDLE;
+    fenceArmed_[0] = fenceArmed_[1] = false;
+    pending_.reset();
     initialWait_ = VK_NULL_HANDLE;
     executionReady_ = false;
     timestampPool_ = VK_NULL_HANDLE;
@@ -149,12 +154,13 @@ void AndroidBurstCoordinator::ensureExecutionInfra(VkPhysicalDevice physical, Vk
     ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     ai.commandPool = commandPool_;
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandBufferCount = 1;
-    check(vkAllocateCommandBuffers(device, &ai, &command_), "multiframe command buffer");
+    ai.commandBufferCount = kSubmissionSlots;
+    check(vkAllocateCommandBuffers(device, &ai, commands_), "multiframe command buffers");
+    command_ = commands_[0];
     VkFenceCreateInfo fi{};
     fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-    check(vkCreateFence(device, &fi, nullptr, &fence_), "multiframe fence");
+    for (auto& fence : fences_) check(vkCreateFence(device, &fi, nullptr, &fence), "multiframe fence");
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(physical, &properties);
     std::uint32_t familyCount = 0;
@@ -236,17 +242,13 @@ void AndroidBurstCoordinator::initialize(VkPhysicalDevice physical, VkDevice dev
     // Full path: geometry (arena) always rebuilt. Warmed pipelines/pools on the
     // same device are preserved; everything else is torn down. Stale semaphore
     // arms are always cleared (a previous failed run must not inject a wait).
-    if (device_ && fence_ && submissionInFlight_) {
-        (void)vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
-        submissionInFlight_ = false;
-    }
+    waitSubmissionSlots();
     const bool warmedInfra = executionReady_ && device_ == device && physical_ == physical && queueFamily_ == qf;
     if (!warmedInfra) resetInfraLocked();
     initialWait_ = VK_NULL_HANDLE;
     arena_.reset();
     arenaReady_ = false;
     layoutsInitialized_ = false;
-    submissionInFlight_ = false;
     resourcesReused_ = false;
     pipelineCacheReused_ = false;
     pendingInitializeMs_ = 0.0;
@@ -273,20 +275,27 @@ void AndroidBurstCoordinator::initialize(VkPhysicalDevice physical, VkDevice dev
 AndroidBurstCoordinator::ChunkTiming AndroidBurstCoordinator::executeChunk(std::uint32_t chunkCode,
                                                                           std::uint32_t frameIndex,
                                                                           std::uint32_t queryCount,
-                                                                          const std::function<void()>& record) {
+                                                                          const std::function<void()>& record,
+                                                                          double* stageMs,
+                                                                          std::function<void()> onComplete) {
     if (queryCount == 0u || queryCount > kTimestampQueryCapacity) throw std::invalid_argument("multiframe timestamp query count");
     using Clock = std::chrono::steady_clock;
     const auto begin = Clock::now();
-    Clock::time_point submitBegin = begin, waitBegin = begin;
+    Clock::time_point submitBegin = begin;
+    const std::uint32_t slot = nextSlot_;
+    nextSlot_ ^= 1u;
     if (stageSink_) stageSink_(Stage::ChunkBegin, chunkCode, frameIndex);
     try {
-        if (submissionInFlight_) {
-            const VkResult prior = vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
-            submissionInFlight_ = false;
-            check(prior, "multiframe prior fence");
+        // Reusing this slot's command buffer and descriptor pool needs its own
+        // submission (two chunks back) to have completed. The other slot may still
+        // execute: the recording below overlaps it.
+        if (fenceArmed_[slot]) {
+            check(vkWaitForFences(device_, 1, &fences_[slot], VK_TRUE, UINT64_MAX), "multiframe slot fence");
+            fenceArmed_[slot] = false;
         }
-        check(vkResetCommandBuffer(command_, 0), "multiframe reset command buffer");
-        executor_.beginBatch();
+        check(vkResetCommandBuffer(commands_[slot], 0), "multiframe reset command buffer");
+        command_ = commands_[slot];
+        executor_.beginBatch(slot);
         if (stageSink_) stageSink_(Stage::RecordBegin, arena_.physicalImageBytes(), arena_.physicalBufferBytes());
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -295,11 +304,16 @@ AndroidBurstCoordinator::ChunkTiming AndroidBurstCoordinator::executeChunk(std::
         if (timestampsSupported_) vkCmdResetQueryPool(command_, timestampPool_, 0u, queryCount);
         record();
         check(vkEndCommandBuffer(command_), "multiframe end");
+        const auto recordEnd = Clock::now();
         if (stageSink_) stageSink_(Stage::RecordEnd, arena_.physicalImageBytes(), arena_.physicalBufferBytes());
+        // The recording above ran while the previous chunk was still on the GPU.
+        // Join it now, just before the queue receives this chunk: only the submit
+        // call itself is left in the GPU's gap.
+        flushPending();
         VkSubmitInfo si{};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
-        si.pCommandBuffers = &command_;
+        si.pCommandBuffers = &commands_[slot];
         // One-shot cross-queue edge (e.g. prior-queue writes to borrowed
         // inputs before a multiframe queue takes over). Consumed once.
         // NB: stage/semaphore must be locals: pWaitSemaphores must stay
@@ -312,45 +326,84 @@ AndroidBurstCoordinator::ChunkTiming AndroidBurstCoordinator::executeChunk(std::
             si.pWaitSemaphores = &initialWait;
             si.pWaitDstStageMask = &waitStage;
         }
-        check(vkResetFences(device_, 1, &fence_), "multiframe reset fence");
+        check(vkResetFences(device_, 1, &fences_[slot]), "multiframe reset fence");
         if (stageSink_) stageSink_(Stage::SubmitBegin, arena_.physicalImageBytes(), arena_.physicalBufferBytes());
         submitBegin = Clock::now();
-        submit_(si, fence_);
-        submissionInFlight_ = true;
-        waitBegin = Clock::now();
+        submit_(si, fences_[slot]);
+        fenceArmed_[slot] = true;
+        const auto submitEnd = Clock::now();
         if (stageSink_) stageSink_(Stage::SubmitEnd, arena_.physicalImageBytes(), arena_.physicalBufferBytes());
-        if (stageSink_)
-            stageSink_(Stage::FenceWaitBegin, arena_.physicalImageBytes(), arena_.physicalBufferBytes());
-        const VkResult executed = vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
-        submissionInFlight_ = false;
-        if (stageSink_) stageSink_(Stage::FenceWaitEnd, arena_.physicalImageBytes(), arena_.physicalBufferBytes());
-        check(executed, "multiframe execute");
+        const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        pending_ = PendingSubmission{slot, queryCount, ms(recordEnd - begin), ms(submitEnd - submitBegin), stageMs,
+                                     std::move(onComplete)};
     } catch (const std::exception& e) {
+        // A record failure must not strand the previous submission: join it so
+        // its GPU time is credited and its completion callbacks (frame releases)
+        // run. A join failure must not mask the original error.
+        try {
+            flushPending();
+        } catch (...) {
+        }
         throw std::runtime_error("multiframe chunk=" + std::to_string(chunkCode) +
                                  " frame=" + std::to_string(frameIndex) + ": " + e.what());
     }
     if (stageSink_) stageSink_(Stage::ChunkEnd, chunkCode, frameIndex);
+    const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    return {ms(Clock::now() - begin), {}};
+}
+AndroidBurstCoordinator::ChunkTiming AndroidBurstCoordinator::flushPending() {
+    if (!pending_) return {0.0, {}};
+    using Clock = std::chrono::steady_clock;
+    const PendingSubmission pending = std::move(*pending_);
+    pending_.reset();
+    if (stageSink_) stageSink_(Stage::FenceWaitBegin, arena_.physicalImageBytes(), arena_.physicalBufferBytes());
+    const auto waitBegin = Clock::now();
+    check(vkWaitForFences(device_, 1, &fences_[pending.slot], VK_TRUE, UINT64_MAX), "multiframe execute");
+    fenceArmed_[pending.slot] = false;
+    const auto waitEnd = Clock::now();
+    if (stageSink_) stageSink_(Stage::FenceWaitEnd, arena_.physicalImageBytes(), arena_.physicalBufferBytes());
     std::vector<double> gpuIntervals;
-    if (timestampsSupported_ && queryCount > 1u) {
+    if (timestampsSupported_ && pending.queryCount > 1u) {
         std::array<std::uint64_t, kTimestampQueryCapacity> values{};
-        check(vkGetQueryPoolResults(device_, timestampPool_, 0u, queryCount, queryCount * sizeof(values[0]),
+        check(vkGetQueryPoolResults(device_, timestampPool_, 0u, pending.queryCount, pending.queryCount * sizeof(values[0]),
                                     values.data(), sizeof(values[0]), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT),
               "multiframe timestamp results");
-        gpuIntervals.reserve(queryCount - 1u);
-        for (std::uint32_t i = 1u; i < queryCount; ++i) {
+        gpuIntervals.reserve(pending.queryCount - 1u);
+        for (std::uint32_t i = 1u; i < pending.queryCount; ++i) {
             gpuIntervals.push_back(double(values[i] - values[i - 1u]) * double(timestampPeriodNs_) / 1.0e6);
         }
     }
-    const auto end = Clock::now();
     const auto ms = [](Clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
-    const double wall = ms(end - begin);
+    const double waitMs = ms(waitEnd - waitBegin);
+    // Host wall time of the chunk as before the pipelining: recording (which now
+    // overlaps the previous chunk), submit, and the fence wait. This keeps
+    // chunkWallMs = chunkRecordMs + chunkSubmitMs + chunkWaitMs and the
+    // between-submissions arithmetic in the caller intact.
+    const double wall = pending.recordMs + pending.submitMs + waitMs;
+    double gpu = wall;
+    if (!gpuIntervals.empty()) {
+        gpu = 0.0;
+        for (const double interval : gpuIntervals) gpu += interval;
+    }
+    if (pending.stageMs) *pending.stageMs += gpu;
     ++chunkStats_.chunkCount;
     chunkStats_.chunkWallMs += wall;
-    chunkStats_.chunkRecordMs += ms(submitBegin - begin);
-    chunkStats_.chunkSubmitMs += ms(waitBegin - submitBegin);
-    chunkStats_.chunkWaitMs += ms(end - waitBegin);
+    chunkStats_.chunkRecordMs += pending.recordMs;
+    chunkStats_.chunkSubmitMs += pending.submitMs;
+    chunkStats_.chunkWaitMs += waitMs;
     for (const double g : gpuIntervals) chunkStats_.chunkGpuMs += g;
-    return std::pair<double, std::vector<double>>(wall, std::move(gpuIntervals));
+    if (pending.onComplete) pending.onComplete();
+    return {wall, std::move(gpuIntervals)};
+}
+void AndroidBurstCoordinator::waitSubmissionSlots() noexcept {
+    if (!device_) return;
+    for (std::uint32_t slot = 0; slot < kSubmissionSlots; ++slot) {
+        if (fenceArmed_[slot]) {
+            (void)vkWaitForFences(device_, 1, &fences_[slot], VK_TRUE, UINT64_MAX);
+            fenceArmed_[slot] = false;
+        }
+    }
+    pending_.reset();
 }
 void AndroidBurstCoordinator::recordTimestamp(std::uint32_t query) {
     if (timestampsSupported_)
@@ -380,7 +433,7 @@ bool AndroidBurstCoordinator::estimateNoiseFromBurst(const std::vector<BurstFram
         pc.width = std::int32_t(width_);
         pc.height = std::int32_t(height_);
         pc.blocksX = std::int32_t(blocksX);
-        const auto noiseTiming = executeChunk(2u, neighbour, 2u, [&] {
+        executeChunk(2u, neighbour, 2u, [&] {
             timestamp(0u);
             executor_.record(command_, ShaderId::NoiseEstimate,
                              {{{0u, frames[ref].raw.view}, {1u, frames[neighbour].raw.view}},
@@ -393,8 +446,8 @@ bool AndroidBurstCoordinator::estimateNoiseFromBurst(const std::vector<BurstFram
             vkCmdPipelineBarrier(command_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
                                  &toHost, 0, nullptr, 0, nullptr);
             timestamp(1u);
-        });
-        timings.noiseEstimateMs = noiseTiming.second.empty() ? noiseTiming.first : noiseTiming.second.front();
+        }, &timings.noiseEstimateMs);
+        flushPending();
         const auto fit = fitBurstNoise(static_cast<const float*>(noiseStats_.mapped), blocksX * blocksY);
         if (fit) {
             merge_.sensorNoiseProfile = fit->profile;
@@ -420,6 +473,11 @@ BurstRunResult AndroidBurstCoordinator::run(const std::vector<BurstFrame>& frame
     // single level holds it for ~1-20ms. Recorded commands are unchanged.
     // 1=reference, 11=prepare/alignment, 12=kernel/stats,
     // 13=robustness, 14=accumulate, 20=finalize.
+    // A previous run that threw leaves its last submission in pending_ with a
+    // stageMs pointing into that run's stack frame. Join it before the new run
+    // starts so nothing is credited through a dead pointer (completion callbacks
+    // are not replayed here; the failed burst releases its frames on teardown).
+    waitSubmissionSlots();
     chunkStats_ = {};
     if (algorithm_ == MergeAlgorithm::Rexture) return runRexture(frames, ref, frameConsumed, frameLoad, livePreview);
     return runHdrPlusFrequency(frames, ref, frameConsumed, frameLoad);
@@ -436,7 +494,6 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
     const auto runBegin = Clock::now();
     BurstStageTimings timings{};
     timings.initializeMs = pendingInitializeMs_;
-    const auto gpuOrWall = [](const ChunkTiming& t) { return t.second.empty() ? t.first : t.second.front(); };
     // The burst-fitted noise profile (when it fits) replaces the configured one for this run only.
     struct RestoreMerge {
         rawr::raw_merge_common::Config& target;
@@ -480,24 +537,29 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
     std::map<std::string, double> profGpu;
     double wallInChunks = 0.0, gpuInChunks = 0.0, hostLoad = 0.0;
     std::uint32_t chunkCount = 0;
-    const auto profiled = [&](std::uint32_t code, std::uint32_t frame, std::uint32_t marks, const std::function<void()>& rec) {
+    const auto profiled = [&](std::uint32_t code, std::uint32_t frame, std::uint32_t marks,
+                              const std::function<void()>& rec, double* stage, std::function<void()> done = {}) {
         ++chunkCount;
-        if (!profile) return gpuOrWall(executeChunk(code, frame, 2u, [&] {
-            recordTimestamp(0u);
-            rec();
-            recordTimestamp(1u);
-        }));
+        if (!profile) {
+            executeChunk(code, frame, 2u, [&] {
+                recordTimestamp(0u);
+                rec();
+                recordTimestamp(1u);
+            }, stage, std::move(done));
+            return;
+        }
         std::vector<const char*> names;
         std::uint32_t q = 0;
         recorder.setMark([&](const char* n) {
             names.push_back(n);
             recordTimestamp(++q);
         });
-        const auto t = executeChunk(code, frame, marks + 1u, [&] {
+        executeChunk(code, frame, marks + 1u, [&] {
             recordTimestamp(0u);
             rec();
-        });
+        }, stage, std::move(done));
         recorder.setMark({});
+        const auto t = flushPending();
         double gpu = 0.0;
         for (std::size_t k = 0; k < t.second.size() && k < names.size(); ++k) {
             profGpu[names[k]] += t.second[k];
@@ -505,29 +567,37 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
         }
         wallInChunks += t.first;
         gpuInChunks += gpu;
-        return gpu > 0.0 ? gpu : t.first;
     };
     const bool initializeLayouts = !layoutsInitialized_;
     const std::uint32_t fitMark = rextureDetailRestore_ ? 1u : 0u;  // the detail fit's own profiling marks
-    timings.referencePrepareMs = profiled(1u, ref, 3u + fitMark, [&] {
+    profiled(1u, ref, 3u + fitMark, [&] {
         if (initializeLayouts) arena_.recordInitializeLayouts(command_);
         recorder.recordBurstClear(command_);
         recorder.recordPrepare(command_, true, frames[ref].raw.view, frames[ref].parameters);
-    });
+    }, &timings.referencePrepareMs);
     if (initializeLayouts) layoutsInitialized_ = true;
-    if (rextureObserver_) rextureObserver_("base_prepare", ref, arena_);
-    timings.referenceStatsMs = profiled(2u, ref, rextureDebug_ ? 5u : 4u, [&] {
+    if (rextureObserver_) {
+        flushPending();
+        rextureObserver_("base_prepare", ref, arena_);
+    }
+    profiled(2u, ref, rextureDebug_ ? 5u : 4u, [&] {
         recorder.recordBaseKernel(command_, rextureDebug_);
         recorder.recordBaseTiles(command_);
-    });
-    if (rextureObserver_) rextureObserver_("base_kernel", ref, arena_);
+    }, &timings.referenceStatsMs);
+    if (rextureObserver_) {
+        flushPending();
+        rextureObserver_("base_kernel", ref, arena_);
+    }
     // Fallback demosaic of the base: production runs it strip by strip inside the final pass; the verification build runs it
     // once on the whole frame here so that it can be dumped.
     if (rextureDebug_) {
-        timings.referenceStatsMs += profiled(3u, ref, 6u, [&] {
+        profiled(3u, ref, 6u, [&] {
             recorder.recordBaseDemosaic(command_, frames[ref].raw.view, frames[ref].parameters);
-        });
-        if (rextureObserver_) rextureObserver_("base_demosaic", ref, arena_);
+        }, &timings.referenceStatsMs);
+        if (rextureObserver_) {
+            flushPending();
+            rextureObserver_("base_demosaic", ref, arena_);
+        }
     }
     bool samePairLevels = true;  // pair accumulation needs one black / white level set for the burst
     for (const auto& fr : frames)
@@ -558,35 +628,43 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
         }
         if (rextureObserver_) {
             // Verification build: one submission per stage group so every stage can be dumped.
-            timings.companionPrepareMs += profiled(11u, i, 3u, [&] {
+            // Each dump runs after its group's GPU work completed.
+            profiled(11u, i, 3u, [&] {
                 recorder.recordPrepare(command_, false, frames[i].raw.view, frames[i].parameters, gainOf(i));
-            });
+            }, &timings.companionPrepareMs);
+            flushPending();
             rextureObserver_("companion_prepare", i, arena_);
             for (std::uint32_t level = 0; level < 4u; ++level)
-                timings.alignmentMs += profiled(11u, i, RextureRecorder::alignmentMarks(level), [&] {
+                profiled(11u, i, RextureRecorder::alignmentMarks(level), [&] {
                     recorder.recordAlignmentLevel(command_, level, rextureDebug_);
-                });
+                }, &timings.alignmentMs);
+            flushPending();
             rextureObserver_("companion_align", i, arena_);
-            timings.robustnessMs += profiled(13u, i, 1u + fitMark, [&] {
+            profiled(13u, i, 1u + fitMark, [&] {
                 recorder.recordRobustness(command_, rextureDebug_, 0, gainOf(i), allowShadow(i));
                 recorder.recordFitMotion(command_, frames[i].raw.view, frames[i].parameters, gainOf(i));
-            });
+            }, &timings.robustnessMs);
+            flushPending();
             rextureObserver_("companion_robust", i, arena_);
-            timings.accumulationMs += profiled(14u, i, 1u, [&] {
+            profiled(14u, i, 1u, [&] {
                 recorder.recordAccumulate(command_, frames[i].raw.view, frames[i].parameters, rextureDebug_, gainOf(i), allowShadow(i));
+            }, &timings.accumulationMs, [frameConsumed, i] {
+                if (frameConsumed) frameConsumed(i);
             });
         } else if (!samePairLevels) {
-            timings.companionPrepareMs += profiled(11u, i, 3u + recorder.levelMarks(0) + recorder.levelMarks(1) + recorder.levelMarks(2), [&] {
+            profiled(11u, i, 3u + recorder.levelMarks(0) + recorder.levelMarks(1) + recorder.levelMarks(2), [&] {
                 recorder.recordPrepare(command_, false, frames[i].raw.view, frames[i].parameters, gainOf(i));
                 for (std::uint32_t level = 0; level < 3u; ++level) recorder.recordAlignmentLevel(command_, level, false);
-            });
-            timings.alignmentMs += profiled(11u, i, 3u + 1u + fitMark, [&] {
+            }, &timings.companionPrepareMs);
+            profiled(11u, i, 3u + 1u + fitMark, [&] {
                 recorder.recordAlignmentLevel(command_, 3u, false);
                 recorder.recordRobustness(command_, false, 0, gainOf(i), allowShadow(i));
                 recorder.recordFitMotion(command_, frames[i].raw.view, frames[i].parameters, gainOf(i));
-            });
-            timings.accumulationMs += profiled(14u, i, 1u, [&] {
+            }, &timings.alignmentMs);
+            profiled(14u, i, 1u, [&] {
                 recorder.recordAccumulate(command_, frames[i].raw.view, frames[i].parameters, false, gainOf(i), allowShadow(i));
+            }, &timings.accumulationMs, [frameConsumed, i] {
+                if (frameConsumed) frameConsumed(i);
             });
         } else {
             // Three submissions per companion (a submission costs ~1.4 ms of GPU idle on Adreno, and the preview needs a gap
@@ -596,59 +674,66 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
             // of a pair waits (its raw stays pinned) while the second is prepared and aligned.
             const std::uint32_t slot = pending < 0 ? 0u : 1u;  // pairing is only used when every frame shares the levels
             const std::uint32_t kMarks1 = 3u + recorder.levelMarks(0) + recorder.levelMarks(1) + recorder.levelMarks(2);
-            timings.companionPrepareMs += profiled(11u, i, kMarks1, [&] {
+            profiled(11u, i, kMarks1, [&] {
                 recorder.recordPrepare(command_, false, frames[i].raw.view, frames[i].parameters, gainOf(i));
                 for (std::uint32_t level = 0; level < 3u; ++level) recorder.recordAlignmentLevel(command_, level, false);
-            });
-            timings.alignmentMs += profiled(11u, i, 3u + 1u + fitMark, [&] {
+            }, &timings.companionPrepareMs);
+            profiled(11u, i, 3u + 1u + fitMark, [&] {
                 recorder.recordAlignmentLevel(command_, 3u, false, slot);
                 recorder.recordRobustness(command_, false, slot, gainOf(i), allowShadow(i));
                 recorder.recordFitMotion(command_, frames[i].raw.view, frames[i].parameters, gainOf(i), slot);
-            });
+            }, &timings.alignmentMs);
             if (pending < 0) {
                 pending = static_cast<int>(i);
                 continue;
             }
-            timings.accumulationMs += profiled(14u, i, 1u, [&] {
+            profiled(14u, i, 1u, [&] {
                 const auto first = static_cast<std::uint32_t>(pending);
                 const int shadowMask = (allowShadow(first) ? 1 : 0) | (allowShadow(i) ? 2 : 0);
                 recorder.recordAccumulatePair(command_, frames[first].raw.view, frames[i].raw.view, frames[i].parameters,
                                               gainOf(first), gainOf(i), shadowMask);
+            }, &timings.accumulationMs, [frameConsumed, first = static_cast<std::uint32_t>(pending), i] {
+                if (frameConsumed) {
+                    frameConsumed(first);
+                    frameConsumed(i);
+                }
             });
             ++companions;
-            if (frameConsumed) frameConsumed(static_cast<std::uint32_t>(pending));
             pending = -1;
         }
         ++companions;
-        if (frameConsumed) frameConsumed(i);
     }
     if (pending >= 0) {  // odd companion count: the last frame alone
         const auto i = static_cast<std::uint32_t>(pending);
-        timings.accumulationMs += profiled(14u, i, 1u, [&] {
+        profiled(14u, i, 1u, [&] {
             recorder.recordAccumulate(command_, frames[i].raw.view, frames[i].parameters, false, gainOf(i), allowShadow(i));
+        }, &timings.accumulationMs, [frameConsumed, i] {
+            if (frameConsumed) frameConsumed(i);
         });
         ++companions;
-        if (frameConsumed) frameConsumed(i);
     }
-    if (rextureObserver_) rextureObserver_("companions_done", ref, arena_);
+    if (rextureObserver_) {
+        flushPending();
+        rextureObserver_("companions_done", ref, arena_);
+    }
     const auto& base = frames[ref];
     if (!livePreview || rextureDebug_) {
         const auto marks = RextureRecorder::finalizeMarks(height_, rextureDebug_, config.detailRestore, config.movingRestore);
-        timings.finalizeMs = profiled(20u, ref, marks, [&] {
+        profiled(20u, ref, marks, [&] {
             recorder.recordFinalize(command_, base.raw.view, base.parameters, rextureDebug_);
-        });
+        }, &timings.finalizeMs);
     } else {
         // A single full-image finalization can hold the GPU for several preview frames.
         // Fence each dependent group so pending preview work can run between them.
-        timings.finalizeMs = profiled(20u, ref, RextureRecorder::finalImageMarks(height_, false), [&] {
+        profiled(20u, ref, RextureRecorder::finalImageMarks(height_, false), [&] {
             recorder.recordFinalImage(command_, base.raw.view, base.parameters, false);
-        });
-        timings.finalizeMs += profiled(20u, ref, 1u, [&] { recorder.recordGrainPass(command_); });
+        }, &timings.finalizeMs);
+        profiled(20u, ref, 1u, [&] { recorder.recordGrainPass(command_); }, &timings.finalizeMs);
         const std::uint32_t restoreMarks = (config.detailRestore ? 2u : 0u) + (config.movingRestore ? 1u : 0u);
         if (restoreMarks > 0u) {
-            timings.finalizeMs += profiled(20u, ref, restoreMarks, [&] {
+            profiled(20u, ref, restoreMarks, [&] {
                 recorder.recordRestoration(command_, base.raw.view, base.parameters);
-            });
+            }, &timings.finalizeMs);
         }
     }
     if (profile) {
@@ -657,6 +742,7 @@ BurstRunResult AndroidBurstCoordinator::runRexture(const std::vector<BurstFrame>
         for (const auto& kv : profGpu) std::fprintf(stderr, " %s=%.2f", kv.first.c_str(), kv.second);
         std::fprintf(stderr, "\n");
     }
+    flushPending();
     if (rextureObserver_) rextureObserver_("final", ref, arena_);
     timings.totalMs = std::chrono::duration<double, std::milli>(Clock::now() - runBegin).count();
     timings.chunkCount = chunkStats_.chunkCount;
@@ -697,7 +783,6 @@ BurstRunResult AndroidBurstCoordinator::runHdrPlusFrequency(const std::vector<Bu
     const auto runBegin = Clock::now();
     BurstStageTimings timings{};
     timings.initializeMs = pendingInitializeMs_;
-    const auto gpuOrWall = [](const ChunkTiming& t) { return t.second.empty() ? t.first : t.second.front(); };
     const auto geometry = rawr::raw_merge_hdrplus_gpu::makeFrequencyGeometry(width_, height_, hdrplus_);
     HdrPlusFrequencyRecorder recorder(arena_, executor_, hdrplus_, geometry);
     // Noise model for the displacement statistic: the burst-fitted profile when it fits (as the Rexture merge does),
@@ -747,12 +832,12 @@ BurstRunResult AndroidBurstCoordinator::runHdrPlusFrequency(const std::vector<Bu
     for (std::uint32_t pass = 0; pass < 4u; ++pass) {
         recorder.beginPass(pass);
         const bool initializeLayouts = !layoutsInitialized_;
-        timings.referencePrepareMs += gpuOrWall(executeChunk(1u, ref, 2u, [&] {
+        executeChunk(1u, ref, 2u, [&] {
             recordTimestamp(0u);
             if (initializeLayouts) arena_.recordInitializeLayouts(command_);
             recorder.recordReference(command_, frames[ref].raw.view, frames[ref].parameters.normalization);
             recordTimestamp(1u);
-        }));
+        }, &timings.referencePrepareMs);
         if (initializeLayouts) layoutsInitialized_ = true;
         for (const std::uint32_t i : order) {
             // Aligning passes: prepare + coarse levels, then the finest level
@@ -760,30 +845,29 @@ BurstRunResult AndroidBurstCoordinator::runHdrPlusFrequency(const std::vector<Bu
             // GPU ~70 ms per companion on Adreno and dropped preview frames.
             // Other passes: only the padded frame.
             const bool aligns = recorder.alignsThisPass();
-            double alignMs = 0.0;
+            double* alignStage = aligns ? &timings.alignmentMs : &timings.companionPrepareMs;
             if (aligns) {
-                alignMs += gpuOrWall(executeChunk(11u, i, 2u, [&] {
+                executeChunk(11u, i, 2u, [&] {
                     recordTimestamp(0u);
                     recorder.recordCompanionAlignCoarse(command_, frames[i].raw.view,
                                                         frames[i].parameters.normalization, i);
                     recordTimestamp(1u);
-                }));
-                alignMs += gpuOrWall(executeChunk(11u, i, 2u, [&] {
+                }, alignStage);
+                executeChunk(11u, i, 2u, [&] {
                     recordTimestamp(0u);
                     recorder.recordCompanionAlignFinest(command_, i);
                     recordTimestamp(1u);
-                }));
+                }, alignStage);
             } else {
-                alignMs = gpuOrWall(executeChunk(11u, i, 2u, [&] {
+                executeChunk(11u, i, 2u, [&] {
                     recordTimestamp(0u);
                     recorder.recordCompanionAlign(command_, frames[i].raw.view, frames[i].parameters.normalization, i);
                     recordTimestamp(1u);
-                }));
+                }, alignStage);
             }
-            (aligns ? timings.alignmentMs : timings.companionPrepareMs) += alignMs;
             const bool profile = std::getenv("RAWR_HDRP_PROFILE") != nullptr;
             // Query order: 0 start, 1 warp, [2 mismatch when profiling], then fft, norm, merge.
-            const auto mergeTiming = executeChunk(14u, i, profile ? 6u : 5u, [&] {
+            executeChunk(14u, i, profile ? 6u : 5u, [&] {
                 recordTimestamp(0u);
                 recorder.recordCompanionMerge(command_, frameCount, i, [&](std::uint32_t k) {
                     if (k == 5u) {
@@ -793,21 +877,17 @@ BurstRunResult AndroidBurstCoordinator::runHdrPlusFrequency(const std::vector<Bu
                     }
                 });
                 recordTimestamp(profile ? 5u : 4u);
-            });
-            double mergeMs = mergeTiming.first;
-            if (!mergeTiming.second.empty()) {
-                mergeMs = 0.0;
-                for (const double ms : mergeTiming.second) mergeMs += ms;
-            }
-            timings.accumulationMs += mergeMs;
-            if (profile && mergeTiming.second.size() == 5u)
-                std::fprintf(stderr, "hdrq_profile pass=%u frame=%u warp=%.3f mismatch=%.3f fft=%.3f norm=%.3f merge=%.3f\n",
-                             pass, i, mergeTiming.second[0], mergeTiming.second[1], mergeTiming.second[2],
-                             mergeTiming.second[3], mergeTiming.second[4]);
-            if (pass == 3u) {
-                ++companions;
+            }, &timings.accumulationMs, pass == 3u ? std::function<void()>([frameConsumed, i] {
                 if (frameConsumed) frameConsumed(i);
+            }) : std::function<void()>{});
+            if (profile) {
+                const auto mergeTiming = flushPending();
+                if (mergeTiming.second.size() == 5u)
+                    std::fprintf(stderr, "hdrq_profile pass=%u frame=%u warp=%.3f mismatch=%.3f fft=%.3f norm=%.3f merge=%.3f\n",
+                                 pass, i, mergeTiming.second[0], mergeTiming.second[1], mergeTiming.second[2],
+                                 mergeTiming.second[3], mergeTiming.second[4]);
             }
+            if (pass == 3u) ++companions;
         }
         if (pass == 3u) {
             const auto tiles = recorder.tileCount();
@@ -818,25 +898,25 @@ BurstRunResult AndroidBurstCoordinator::runHdrPlusFrequency(const std::vector<Bu
                 recorder.recordEffectiveFramesCopy(command_, effectiveFrames_.buffer);
                 recordTimestamp(1u);
             });
-            check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "multiframe effective frames fence");
-            submissionInFlight_ = false;
+            flushPending();
             const auto* acc = static_cast<const float*>(effectiveFrames_.mapped);
             double inverse = 0.0;
             const std::size_t count = std::size_t(tiles.first) * tiles.second;
             for (std::size_t t = 0; t < count; ++t) inverse += 1.0 / (1.0 + double(std::max(acc[t], 0.0f)));
             effectiveFrames = count ? float(double(count) / inverse) : 0.0f;
         }
-        timings.finalizeMs += gpuOrWall(executeChunk(15u, ref, 2u, [&] {
+        executeChunk(15u, ref, 2u, [&] {
             recordTimestamp(0u);
             recorder.recordPassFinish(command_, frameCount);
             recordTimestamp(1u);
-        }));
+        }, &timings.finalizeMs);
     }
-    timings.finalizeMs += gpuOrWall(executeChunk(20u, ref, 2u, [&] {
+    executeChunk(20u, ref, 2u, [&] {
         recordTimestamp(0u);
         recorder.recordFinalize(command_);
         recordTimestamp(1u);
-    }));
+    }, &timings.finalizeMs);
+    flushPending();
     timings.totalMs = std::chrono::duration<double, std::milli>(Clock::now() - runBegin).count();
     timings.chunkCount = chunkStats_.chunkCount;
     timings.chunkWallMs = chunkStats_.chunkWallMs;
@@ -866,10 +946,7 @@ BurstRunResult AndroidBurstCoordinator::runHdrPlusFrequency(const std::vector<Bu
     return result;
 }
 void AndroidBurstCoordinator::releaseScratch() noexcept {
-    if (device_ && fence_ && submissionInFlight_) {
-        (void)vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
-        submissionInFlight_ = false;
-    }
+    waitSubmissionSlots();
     destroyHostBuffers();
     arena_.reset();
     arenaReady_ = false;
@@ -882,16 +959,12 @@ void AndroidBurstCoordinator::reset() noexcept {
     resetLocked();
 }
 void AndroidBurstCoordinator::resetLocked() noexcept {
-    if (device_ && fence_ && submissionInFlight_) {
-        (void)vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
-        submissionInFlight_ = false;
-    }
+    waitSubmissionSlots();
     resetInfraLocked();
     arena_.reset();
     queueFamily_ = width_ = height_ = 0;
     arenaReady_ = false;
     layoutsInitialized_ = false;
-    submissionInFlight_ = false;
     resourcesReused_ = false;
     pipelineCacheReused_ = false;
     pendingInitializeMs_ = 0.0;

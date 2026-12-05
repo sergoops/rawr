@@ -95,10 +95,11 @@ class VulkanExecutor final {
     VulkanExecutor& operator=(const VulkanExecutor&) = delete;
     void initialize(VkDevice device, bool enableTracePipelines);
     void reset() noexcept;
-    // Call only when all command buffers recorded by the previous batch have completed.
-    // Resets transient descriptor allocations so every recorded dispatch receives an
-    // immutable descriptor-set snapshot for its lifetime.
-    void beginBatch();
+    // Starts a recording batch on one of the two alternating descriptor pools. Call only
+    // when the command buffers recorded on that slot have completed; the other slot may
+    // still be executing. Every recorded dispatch keeps an immutable descriptor-set
+    // snapshot for the lifetime of its command buffer.
+    void beginBatch(std::uint32_t slot = 0u);
     void record(VkCommandBuffer cmd, ShaderId shader, const DispatchBindings& bindings, const void* push,
                 std::uint32_t pushBytes, std::uint32_t groupsX, std::uint32_t groupsY, std::uint32_t groupsZ = 1,
                 const TraceTarget* trace = nullptr);
@@ -109,10 +110,11 @@ class VulkanExecutor final {
         VkPipelineLayout layout = VK_NULL_HANDLE;
         VkPipeline prod = VK_NULL_HANDLE;
         VkPipeline trace = VK_NULL_HANDLE;
-        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorPool pools[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
     };
     VkDevice device_ = VK_NULL_HANDLE;
     bool trace_ = false;
+    std::uint32_t batchSlot_ = 0u;
     Program programs_[static_cast<std::size_t>(ShaderId::Count)]{};
 };
 void computeWriteBarrier(VkCommandBuffer cmd);
