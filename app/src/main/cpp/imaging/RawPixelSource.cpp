@@ -80,15 +80,15 @@ RawBlockUniformity rawBlockUniformity(const RawPixelSource& source, const RawCon
     // frame upscaled by pixel repetition makes every aligned block equal. Blocks
     // at black or white are flat either way and are skipped.
     const auto uniform = [&](uint32_t block, uint64_t* sampled) {
-        // A 512 px window is enough: pixel-repetition artefacts tile the whole
-        // frame, so a quarter of the old 1024 px area keeps the verdict while
-        // cutting the boundary wait after the AHB lock by 4x.
-        const uint32_t span = std::min<uint32_t>(512u, std::min(source.width, source.height)) / 4u * 4u;
+        // A 1024 px window is centred, and every other block is sampled: pixel
+        // repetition still tiles the whole frame, while a quarter of the blocks
+        // keeps the boundary wait after the AHB lock as short as the 512 px scan.
+        const uint32_t span = std::min<uint32_t>(1024u, std::min(source.width, source.height)) / 4u * 4u;
         const uint32_t x0 = (source.width - span) / 2u / 4u * 4u, y0 = (source.height - span) / 2u / 4u * 4u;
         const size_t rowLanes = source.rowStrideBytes / sizeof(uint16_t);
         uint64_t count = 0, equal = 0;
-        for (uint32_t y = y0; y + block <= y0 + span; y += block) {
-            for (uint32_t x = x0; x + block <= x0 + span; x += block) {
+        for (uint32_t y = y0; y + block <= y0 + span; y += block * 2u) {
+            for (uint32_t x = x0; x + block <= x0 + span; x += block * 2u) {
                 const uint16_t first = readRawPixel(source, x, y);
                 if (float(first) <= input.blackLevel || float(first) >= input.whiteLevel) continue;
                 bool same = true;
