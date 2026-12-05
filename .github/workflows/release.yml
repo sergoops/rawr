@@ -1,0 +1,155 @@
+name: Release build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: Override versionName (defaults to the build script value)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # The NDK is the slowest download of the build; restore it before the
+      # SDK action installs (and skips) the same packages.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/29.0.14206865
+            /usr/local/lib/android/sdk/cmake/3.31.6
+          key: android-ndk-29.0.14206865-cmake-3.31.6
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools ndk;29.0.14206865 cmake;3.31.6
+
+      # native/image_scopes embeds its SPIR-V through `uv run`.
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Repository hygiene
+        run: uv run --no-project tools/release/repository_hygiene.py
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            name="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${INPUT_VERSION_NAME:-}" ]]; then
+            name="$INPUT_VERSION_NAME"
+          else
+            name=""
+          fi
+          {
+            echo "name=$name"
+            # Monotonic across runs and above the historical 29.
+            echo "code=$((1000 + GITHUB_RUN_NUMBER))"
+          } >> "$GITHUB_OUTPUT"
+
+      # Signing is all-or-none. Without the secrets the APK stays unsigned and
+      # a tag build fails after uploading the artifact, so a release can never
+      # silently ship uninstallable.
+      - name: Assemble release APK
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          args=(-PversionCode="$VERSION_CODE")
+          if [ -n "${VERSION_NAME:-}" ]; then
+            args+=(-PversionName="$VERSION_NAME")
+          fi
+          if [ -n "${RELEASE_KEYSTORE_BASE64:-}" ] && [ -n "${RELEASE_KEYSTORE_PASSWORD:-}" ] && [ -n "${RELEASE_KEY_ALIAS:-}" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/rawr-release.jks"
+            export RAWR_SIGNING_STORE_FILE="$RUNNER_TEMP/rawr-release.jks"
+            export RAWR_SIGNING_STORE_PASSWORD="$RELEASE_KEYSTORE_PASSWORD"
+            export RAWR_SIGNING_KEY_ALIAS="$RELEASE_KEY_ALIAS"
+            export RAWR_SIGNING_KEY_PASSWORD="${RELEASE_KEY_PASSWORD:-$RELEASE_KEYSTORE_PASSWORD}"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Release signing::signed with the release key"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Release signing::no release key available; APK is unsigned"
+          fi
+          ./gradlew :app:assembleRelease "${args[@]}"
+        id: assemble
+
+      - name: Name APK and verify signature
+        id: apk
+        shell: bash
+        env:
+          SIGNED: ${{ steps.assemble.outputs.signed }}
+        run: |
+          set -euo pipefail
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk="$(ls app/build/outputs/apk/release/*.apk | head -n1)"
+          version="$("$build_tools/aapt2" dump badging "$apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n1)"
+          out="rawr-${version}.apk"
+          cp "$apk" "$out"
+          {
+            echo "path=$out"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$SIGNED" = true ]; then
+            "$build_tools/apksigner" verify --print-certs "$out"
+          else
+            echo "::warning title=Release signing::artifact is unsigned"
+          fi
+
+      - name: Check release artifact
+        run: uv run --no-project tools/release/release_artifact_check.py "${{ steps.apk.outputs.path }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rawr-release-${{ steps.apk.outputs.version }}-${{ github.sha }}
+          path: ${{ steps.apk.outputs.path }}
+          retention-days: 90
+
+      # Tag pushes publish the stable download. Manual runs only keep the run
+      # artifact, so a test build can never move the release pointer.
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ steps.assemble.outputs.signed }}
+          APK: ${{ steps.apk.outputs.path }}
+          VERSION: ${{ steps.apk.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$SIGNED" != true ]; then
+            echo "::error title=Release signing::refusing to publish an unsigned release"
+            exit 1
+          fi
+          gh release delete "$GITHUB_REF_NAME" --yes || true
+          gh release create "$GITHUB_REF_NAME" "$APK" \
+            --title "Rawr $VERSION" \
+            --generate-notes \
+            --verify-tag

@@ -43,14 +43,37 @@ native symbol outputs with your private release records.
 
 A private key cannot update the old debug-signed `com.rawr.camera` installation;
 export needed files and reinstall. Future updates must retain the private key
-and increase `versionCode`. Publishing is manual.
+and increase `versionCode`.
+
+## Release workflow
+
+`.github/workflows/release.yml` builds and signs the release APK. It runs on
+tags `v*` and on manual dispatch; pull requests are covered by the Debug build
+workflow. The workflow installs the pinned NDK/CMake, runs
+`tools/release/repository_hygiene.py`, builds `:app:assembleRelease`, names the
+APK `rawr-<versionName>.apk`, verifies it with `apksigner`, and uploads it.
+
+Release signing uses repository secrets `RELEASE_KEYSTORE_BASE64` (the
+keystore, base64), `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and
+optionally `RELEASE_KEY_PASSWORD` (defaults to the store password). Without
+them the APK is unsigned and only uploaded as a run artifact; a tag build then
+fails instead of publishing.
+
+A tag push `vX.Y.Z` overrides `versionName` with `X.Y.Z`; manual runs can pass
+`version_name`. Every run overrides `versionCode` with `1000 + run_number` so
+release codes stay monotonic. Tag pushes publish a GitHub Release; manual runs
+only keep the artifact.
+
+Locally the same overrides work: `./gradlew :app:assembleRelease
+-PversionName=1.2.3 -PversionCode=12345`.
 
 ## Local tooling
 
 Debug APKs use `debug-<short commit SHA>` as their version name, derived from
 the checked-out Git commit in CI and local builds. Settings > About and native
 photo metadata use the same version. Uncommitted edits do not change this SHA.
-Release versions continue to use `versionName` and `versionCode` in `app/build.gradle.kts`.
+Release versions continue to use `versionName` and `versionCode` in `app/build.gradle.kts`,
+overridable with `-PversionName` and `-PversionCode` (see the release workflow).
 
 Use Gradle directly for APK builds and `adb install -r <apk>` for installation.
 [Offline replay](replay.md) has one launcher: `uv run --no-project tools/replay.py`.
