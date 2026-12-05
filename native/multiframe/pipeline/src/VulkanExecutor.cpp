@@ -448,7 +448,8 @@ void VulkanExecutor::initialize(VkDevice d, bool wantTrace) {
         pci.maxSets = kSetsPerProgram;
         pci.poolSizeCount = uint32_t(ps.size());
         pci.pPoolSizes = ps.data();
-        ck(vkCreateDescriptorPool(d, &pci, nullptr, &p.pool), "mf descriptor pool");
+        // Two pools: the next chunk records while the previous one still executes.
+        for (auto& pool : p.pools) ck(vkCreateDescriptorPool(d, &pci, nullptr, &pool), "mf descriptor pool");
     }
 }
 void VulkanExecutor::record(VkCommandBuffer cmd, ShaderId id, const DispatchBindings& in, const void* push,
@@ -491,7 +492,7 @@ void VulkanExecutor::record(VkCommandBuffer cmd, ShaderId id, const DispatchBind
     VkDescriptorSet set = VK_NULL_HANDLE;
     VkDescriptorSetAllocateInfo ai{};
     ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    ai.descriptorPool = p.pool;
+    ai.descriptorPool = p.pools[batchSlot_];
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &p.dsl;
     ck(vkAllocateDescriptorSets(device_, &ai, &set), "mf transient descriptor set");
@@ -540,10 +541,12 @@ void VulkanExecutor::record(VkCommandBuffer cmd, ShaderId id, const DispatchBind
     if (pushN) vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushN, push);
     vkCmdDispatch(cmd, gx, gy, gz);
 }
-void VulkanExecutor::beginBatch() {
+void VulkanExecutor::beginBatch(std::uint32_t slot) {
     if (!device_) throw std::logic_error("multiframe executor: not initialized");
+    if (slot > 1u) throw std::invalid_argument("multiframe executor: invalid batch slot");
+    batchSlot_ = slot;
     for (auto& p : programs_)
-        if (p.pool) ck(vkResetDescriptorPool(device_, p.pool, 0), "mf reset descriptor pool");
+        if (p.pools[slot]) ck(vkResetDescriptorPool(device_, p.pools[slot], 0), "mf reset descriptor pool");
 }
 void computeWriteBarrier(VkCommandBuffer c) {
     VkMemoryBarrier b{};
@@ -556,7 +559,8 @@ void computeWriteBarrier(VkCommandBuffer c) {
 void VulkanExecutor::reset() noexcept {
     if (device_)
         for (auto& p : programs_) {
-            if (p.pool) vkDestroyDescriptorPool(device_, p.pool, nullptr);
+            for (auto pool : p.pools)
+                if (pool) vkDestroyDescriptorPool(device_, pool, nullptr);
             if (p.trace) vkDestroyPipeline(device_, p.trace, nullptr);
             if (p.prod) vkDestroyPipeline(device_, p.prod, nullptr);
             if (p.layout) vkDestroyPipelineLayout(device_, p.layout, nullptr);

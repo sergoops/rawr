@@ -164,9 +164,26 @@ class AndroidBurstCoordinator final {
     Submit submit_{};
     StageSink stageSink_{};
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
+    // Two alternating submission slots: chunk N+1 is recorded while chunk N still
+    // executes, so the GPU never idles during command recording.
+    static constexpr std::uint32_t kSubmissionSlots = 2;
+    VkCommandBuffer commands_[kSubmissionSlots] = {};
+    VkFence fences_[kSubmissionSlots] = {};
+    bool fenceArmed_[kSubmissionSlots] = {};
+    std::uint32_t nextSlot_ = 0;
     VkCommandBuffer command_ = VK_NULL_HANDLE;
-    VkFence fence_ = VK_NULL_HANDLE;
     VkSemaphore initialWait_ = VK_NULL_HANDLE;
+    // The single submission allowed in flight. Its timestamps are read and its
+    // completion callbacks run when the next chunk or a flush joins it.
+    struct PendingSubmission {
+        std::uint32_t slot = 0;
+        std::uint32_t queryCount = 0;
+        double recordMs = 0.0;
+        double submitMs = 0.0;
+        double* stageMs = nullptr;
+        std::function<void()> onComplete;
+    };
+    std::optional<PendingSubmission> pending_;
     // Last merge selection seen (survives reset: self-tuning warmup heuristic, so warmAll builds the arena the next burst
     // will use).
     MergeAlgorithm lastAlgorithm_ = MergeAlgorithm::Rexture;
@@ -192,10 +209,16 @@ class AndroidBurstCoordinator final {
     rawr::raw_merge_hdrplus_gpu::Config arenaHdrPlus_{};
     [[nodiscard]] bool arenaMatchesSelection() const noexcept;
     void initializeArenaLocked(VkPhysicalDevice physical, VkDevice device);
-    // One recorded submission, fence-waited; returns wall ms and GPU timestamp intervals.
+    // One recorded submission; returns wall ms until submit and no intervals (they
+    // are read when the submission is joined). stageMs, when set, receives the GPU
+    // interval of the chunk (or its wall time when timestamps are unavailable).
     using ChunkTiming = std::pair<double, std::vector<double>>;
     ChunkTiming executeChunk(std::uint32_t chunkCode, std::uint32_t frameIndex, std::uint32_t queryCount,
-                             const std::function<void()>& record);
+                             const std::function<void()>& record, double* stageMs = nullptr,
+                             std::function<void()> onComplete = {});
+    // Waits the in-flight submission, reads its timestamps and runs its callbacks.
+    ChunkTiming flushPending();
+    void waitSubmissionSlots() noexcept;
     void recordTimestamp(std::uint32_t query);
     bool estimateNoiseFromBurst(const std::vector<BurstFrame>& frames, std::uint32_t ref, const FrameLoad& frameLoad,
                                 BurstStageTimings& timings);
@@ -212,7 +235,6 @@ class AndroidBurstCoordinator final {
                                        const FrameConsumed& frameConsumed, const FrameLoad& frameLoad);
     bool arenaReady_ = false;
     bool layoutsInitialized_ = false;
-    bool submissionInFlight_ = false;
     BurstStageTimings chunkStats_{};  // per-run accumulation of the chunk fields, copied into the result's timings
     bool resourcesReused_ = false;
     bool pipelineCacheReused_ = false;
