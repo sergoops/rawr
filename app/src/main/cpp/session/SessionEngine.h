@@ -208,6 +208,8 @@ class SessionEngine {
    private:
     friend class SessionFrameCallbacks;
     void appendDiagnostic(const std::string& line);
+    // Mirrors still-capture stage timings to logcat so release builds can be profiled.
+    void recordCaptureDiagnostic(const std::string& line);
     // Current idle-preview crop window in preview-source pixels for focus,
     // spot-AE, and face-box mapping. Call with mu_ held. Identity (disabled)
     // unless video mode armed with a valid in-sensor output size.
@@ -287,7 +289,7 @@ class SessionEngine {
     rawrcam::diagnostics::PipelineDiagnostics pipelineDiagnostics_{
         [this](const std::string& line) { appendDiagnostic(line); }};
     capture::CaptureCoordinator capture_{
-        vulkanContext_, queueSubmitMutex_, filesDir_, [this](const std::string& line) { appendDiagnostic(line); },
+        vulkanContext_, queueSubmitMutex_, filesDir_, [this](const std::string& line) { recordCaptureDiagnostic(line); },
         [this](const metadata::FrameMetadataSnapshot& metadata) { return pipelineCallbacks_.postGainFor(metadata); }};
 
     SessionFrameCallbacks pipelineCallbacks_{this};
