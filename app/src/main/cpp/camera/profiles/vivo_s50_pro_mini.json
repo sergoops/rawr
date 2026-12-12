@@ -2,8 +2,8 @@
   "id": "vivo_s50_pro_mini",
   "schema": 2,
   "name": "vivo S50 Pro mini",
-  "version": 2,
-  "description": "Rear 1x/3x/uw lenses plus the H1x full-size mode on the main camera: 1x quad-Bayer remosaic.",
+  "version": 3,
+  "description": "Rear 1x/3x/uw lenses plus H1x/H3x full-size modes: 1x quad-Bayer remosaic and 3x native Bayer from the tele sensor's full-size stream.",
   "match": {
     "models": ["V2527A"],
     "verifiedModels": ["V2527A"],
@@ -130,6 +130,58 @@
           "static": false,
           "black": [0, 0, 0, 0],
           "white": 0
+        }
+      }
+    },
+    {
+      "id": "H3x",
+      "camera": {
+        "id": "4",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        },
+        "photo": {
+          "format": "RAW16",
+          "width": 8192,
+          "height": 6144
+        }
+      },
+      "session": {
+        "gate": {
+          "name": "vivoFullSize"
+        },
+        "separatePhotoSession": true
+      },
+      "vendorKeys": [
+        {
+          "tag": "vivo.control.portrait_high_resolution",
+          "type": "byte",
+          "scope": "sessionAndRequest",
+          "values": [1],
+          "enabled": true
+        },
+        {
+          "tag": "vivo.control.forceSensorMode",
+          "type": "int32",
+          "scope": "still",
+          "values": [0],
+          "enabled": true
+        }
+      ],
+      "image": {
+        "levels": {
+          "static": true,
+          "black": [64, 64, 64, 64],
+          "white": 1023
+        },
+        "sensorLayout": {
+          "block": 1,
+          "photoBlock": 1
         }
       }
     }
