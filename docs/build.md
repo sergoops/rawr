@@ -45,6 +45,21 @@ A private key cannot update the old debug-signed `oops.rawr.camera` installation
 export needed files and reinstall. Future updates must retain the private key
 and increase `versionCode`. Publishing is manual.
 
+## Fork versions
+
+The fork publishes under its own application ID (`oops.rawr.camera`), so it can
+be installed next to the official app. Its version stays anchored to the
+official release the branch is based on and adds a fork build index:
+`versionName` is `<official>-oops.<index>` (for example `0.5.2-oops.3`), and
+`versionCode` packs the same numbers as
+`major * 1_000_000 + minor * 10_000 + patch * 100 + index` (`50203` for that
+example), so it stays monotonic without any CI counter.
+
+Both values live in `app/build.gradle.kts`: raise `oopsBuildIndex` for every
+fork release, and when upstream ships a new version set `oopsBaseVersion` to
+it and restart the index at 1. The index must stay below 100 to fit the
+`versionCode` layout, and the build fails if it does not.
+
 ## Local tooling
 
 Debug APKs use `debug-<short commit SHA>` as their version name, derived from

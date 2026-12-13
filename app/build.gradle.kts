@@ -13,6 +13,20 @@ val debugCommit = providers.exec {
 }.standardOutput.asText.map { it.trim() }
 val debugVersionName = debugCommit.map { "debug-$it" }
 
+// Fork versions stay anchored to the official release the branch is based on: the fork appends its
+// own build index to that version, so 0.5.2-oops.1, 0.5.2-oops.2, and so on, and a new official
+// release restarts the index at 1. Bump these two values when publishing the fork.
+val oopsBaseVersion = "0.5.2"
+val oopsBuildIndex = 1
+val oopsVersionName = "$oopsBaseVersion-oops.$oopsBuildIndex"
+// The versionCode carries the same information, so it stays monotonic on its own:
+// major * 10^6 + minor * 10^4 + patch * 10^2 + index (0.5.2-oops.1 is 50201).
+val oopsVersionCode = run {
+    require(oopsBuildIndex in 1..99) { "oopsBuildIndex must stay in 1..99 to fit the versionCode layout" }
+    val (major, minor, patch) = oopsBaseVersion.split('.').map(String::toInt)
+    major * 1_000_000 + minor * 10_000 + patch * 100 + oopsBuildIndex
+}
+
 // The native asset is the canonical input; package it without a second tracked copy.
 abstract class FilmAssetsTask : DefaultTask() {
     @get:InputFile abstract val sourceFile: RegularFileProperty
@@ -425,8 +439,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
         targetSdk = 36
-        versionCode = 29
-        versionName = "0.5.2"
+        versionCode = oopsVersionCode
+        versionName = oopsVersionName
     }
 
     ndkVersion = "29.0.14206865"
