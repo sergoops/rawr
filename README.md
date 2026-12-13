@@ -21,7 +21,9 @@ export ANDROID_HOME=/path/to/android-sdk
 
 Debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
 Install explicitly with `adb install -r <apk>`. The debug application ID is
-`com.rawr.camera.debug`; release uses `com.rawr.camera`.
+`oops.rawr.camera.debug`; release uses `oops.rawr.camera`. The fork keeps its own
+application ID so it installs next to the official app, while classes stay in
+the upstream `com.rawr.camera` namespace.
 
 See [build and signing](docs/build.md), [native architecture](app/src/main/cpp/ARCHITECTURE.md),
 and [native modules](native/README.md).
