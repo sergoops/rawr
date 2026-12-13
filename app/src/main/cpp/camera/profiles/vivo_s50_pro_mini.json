@@ -2,8 +2,8 @@
   "id": "vivo_s50_pro_mini",
   "schema": 2,
   "name": "vivo S50 Pro mini",
-  "version": 4,
-  "description": "Rear 1x/3x/uw lenses plus H1x/H3x full-size modes: 1x quad-Bayer remosaic and 3x native Bayer from the tele sensor's full-size stream. H1x25 and H3x25 store that same still at half its pixels (25 MP).",
+  "version": 5,
+  "description": "Rear 1x/3x/uw lenses plus H1x/H3x full-size modes: 1x quad-Bayer remosaic and 3x native Bayer from the tele sensor's full-size stream. H1x25 and H3x25 store that same still at half its pixels (25 MP). The front camera streams plain 12 MP Bayer and is mirrored for selfies.",
   "match": {
     "models": ["V2527A"],
     "verifiedModels": ["V2527A"],
@@ -298,6 +298,29 @@
           "block": 1,
           "photoBlock": 1
         }
+      }
+    },
+
+    {
+      "id": "f",
+      "camera": {
+        "id": "1",
+        "physical": ""
+      },
+      "streams": {
+        "raw": {
+          "format": "RAW16",
+          "width": 0,
+          "height": 0
+        }
+      },
+      "image": {
+        "levels": {
+          "static": false,
+          "black": [0, 0, 0, 0],
+          "white": 0
+        },
+        "mirror": "vertical"
       }
     }
   ]
