@@ -418,7 +418,9 @@ android {
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
-        applicationId = "com.rawr.camera"
+        // The fork ships its own application id, so it installs next to the official app.
+        // The namespace stays upstream's: no Kotlin package, JNI symbol or R class moves.
+        applicationId = "oops.rawr.camera"
         minSdk = 33
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
