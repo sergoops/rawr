@@ -41,16 +41,53 @@ The check verifies non-debuggable packaging, arm64 libraries, alignment, and
 memory-mapped assets, and prints APK/DEX sizes. Preserve release mapping and
 native symbol outputs with your private release records.
 
-A private key cannot update the old debug-signed `com.rawr.camera` installation;
+A private key cannot update the old debug-signed `oops.rawr.camera` installation;
 export needed files and reinstall. Future updates must retain the private key
-and increase `versionCode`. Publishing is manual.
+and increase `versionCode`.
+
+## Release workflow
+
+`.github/workflows/release.yml` builds and signs the release APK. It runs on
+tags `v*` and on manual dispatch; pull requests are covered by the Debug build
+workflow. The workflow installs the pinned NDK/CMake, runs
+`tools/release/repository_hygiene.py`, builds `:app:assembleRelease`, names the
+APK `rawr-<versionName>.apk`, verifies it with `apksigner`, and uploads it.
+
+Release signing uses repository secrets `RELEASE_KEYSTORE_BASE64` (the
+keystore, base64), `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and
+optionally `RELEASE_KEY_PASSWORD` (defaults to the store password). Without
+them the APK is unsigned and only uploaded as a run artifact; a tag build then
+fails instead of publishing.
+
+The workflow never injects a version: `versionName` and `versionCode` come from
+the fork version block in `app/build.gradle.kts` (see [Fork versions](#fork-versions)),
+so the same commit always builds the same version. A tag push must therefore
+be `v<versionName>`, for example `v0.5.2-oops.1`, and a tag that does not match
+the built APK fails before publishing. Tag pushes publish a GitHub Release;
+manual runs only keep the artifact.
+
+## Fork versions
+
+The fork publishes under its own application ID (`oops.rawr.camera`), so it can
+be installed next to the official app. Its version stays anchored to the
+official release the branch is based on and adds a fork build index:
+`versionName` is `<official>-oops.<index>` (for example `0.5.2-oops.3`), and
+`versionCode` packs the same numbers as
+`major * 1_000_000 + minor * 10_000 + patch * 100 + index` (`50203` for that
+example), so it stays monotonic without any CI counter.
+
+Both values live in `app/build.gradle.kts`: raise `oopsBuildIndex` for every
+fork release, and when upstream ships a new version set `oopsBaseVersion` to
+it and restart the index at 1. The index must stay below 100 to fit the
+`versionCode` layout, and the build fails if it does not.
 
 ## Local tooling
 
 Debug APKs use `debug-<short commit SHA>` as their version name, derived from
 the checked-out Git commit in CI and local builds. Settings > About and native
 photo metadata use the same version. Uncommitted edits do not change this SHA.
-Release versions continue to use `versionName` and `versionCode` in `app/build.gradle.kts`.
+Release versions come from the fork version block in `app/build.gradle.kts`, with
+no command-line override (see [Fork versions](#fork-versions)).
 
 Use Gradle directly for APK builds and `adb install -r <apk>` for installation.
 [Offline replay](replay.md) has one launcher: `uv run --no-project tools/replay.py`.
@@ -78,4 +115,4 @@ keytool -genkeypair -keystore /private/path/rawr-debug.jks -alias rawrdebug \
 git-ignored `signing/debug.properties`. The Debug build workflow reads the key from the repository secrets
 `DEBUG_KEYSTORE_BASE64` (the keystore, base64) and `DEBUG_KEYSTORE_PASSWORD` (store and key password, alias
 `rawrdebug`); builds without them (forks' pull requests) use the runner's own key. Only the
-`com.rawr.camera.debug` package and the benchmark build use this key; release signing is above.
+`oops.rawr.camera.debug` package and the benchmark build use this key; release signing is above.
