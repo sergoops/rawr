@@ -1409,6 +1409,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                     mergedJpeg.output.tonemapMs = renderedDone->tonemapMs;
                     mergedJpeg.output.denoiseMs = renderedDone->denoiseMs;
                     mergedJpeg.output.gainmapMs = renderedDone->gainmapMs;
+                    mergedJpeg.output.gainmapFitMs = renderedDone->gainmapFitMs;
                     mergedJpeg.output.postTailMs = renderedDone->postTailMs;
                     mergedJpeg.output.captureSharpenMs = renderedDone->captureSharpenMs;
                     mergedJpeg.output.highlightStage = renderedDone->highlightStage;

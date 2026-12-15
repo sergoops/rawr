@@ -27,6 +27,7 @@ void applySingleFrameDevelopTimings(encoding::jpeg::JpegCaptureContext& output, 
     output.tonemapMs = completed.tonemapMs;
     output.denoiseMs = completed.denoiseMs;
     output.gainmapMs = completed.gainmapMs;
+    output.gainmapFitMs = completed.gainmapFitMs;
     output.postTailMs = completed.postTailMs;
     output.captureSharpenMs = completed.captureSharpenMs;
     output.highlightStage = completed.highlightStage;
@@ -152,6 +153,7 @@ bool SingleFrameCaptureOutputs::startJpeg(const SingleFrameDevelopResult& result
         jpegContext.output.ultraHdr.enabled && result.pixels.gainmapPixels && result.pixels.gainmapBytes > 0;
     bool writerAccepted = false;
     if (ultraHdr) {
+        jpegContext.output.fittedGainMap = completed.fittedGainMap;
         writerAccepted = jpegWriter_.startUltraHdr(completed.requestId, result.pixels.pixels, result.pixels.bytes,
                                                    completed.width, completed.height, result.pixels.gainmapPixels,
                                                    result.pixels.gainmapBytes, result.pixels.gainmapWidth,

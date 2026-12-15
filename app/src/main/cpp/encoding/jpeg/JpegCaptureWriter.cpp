@@ -415,8 +415,9 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
     joinWorker();
     const auto* pixels = static_cast<const unsigned char*>(rgba8);
     const auto* mapPixels = static_cast<const unsigned char*>(mapRgba8);
+    const bool mapHasChromaticityPlane = mapBytes == mapRequired * 2u;
     const bool hasCaptureColor =
-        context.fittedGainMap ? context.fittedGainMap->captureColor : mapBytes == mapRequired * 2u;
+        context.fittedGainMap ? context.fittedGainMap->captureColor : mapHasChromaticityPlane;
     const int mapQuality = hasCaptureColor ? 95 : std::clamp(context.ultraHdr.gainmapQuality, 1, 100);
     std::vector<unsigned char> aspectPixels, aspectMap;
     // The crop copies the image (hundreds of MB at 200 MP): an allocation failure must release the writer.
@@ -426,7 +427,9 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
             if (crop.width != width || crop.height != height) {
                 const auto mapCrop = scaledCrop(crop, width, height, mapWidth, mapHeight);
                 aspectPixels = cropPlanes(pixels, width, height, 1, crop);
-                aspectMap = cropPlanes(mapPixels, mapWidth, mapHeight, hasCaptureColor ? 2u : 1u, mapCrop);
+                // GPU-fitted capture-colour maps arrive as one fitted plane:
+                // the chromaticity plane was already folded into the remap.
+                aspectMap = cropPlanes(mapPixels, mapWidth, mapHeight, mapHasChromaticityPlane ? 2u : 1u, mapCrop);
                 __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
                                     "JPEG_ASPECT_CROP requestId=%llu aspect=%u:%u %ux%u -> %ux%u map %ux%u -> %ux%u",
                                     (unsigned long long)requestId, context.aspectNum, context.aspectDen, width, height,
@@ -535,7 +538,10 @@ bool JpegCaptureWriter::startUltraHdr(std::uint64_t requestId, const void* rgba8
                                          "JPEG_UHDR_FIT requestId=%llu fit=%d max=%.2f base=%.2f/%.2f fitMs=%.1f mapPx=%ux%u color=%d range=%.2f/%.2f backend=%s",
                                          (unsigned long long)requestId, didFit ? 1 : 0, fittedMax,
                                          context.ultraHdr.baseShare, context.ultraHdr.baseExponent,
-                                         std::chrono::duration<double, std::milli>(fitT1 - fitT0).count(), mapWidth,
+                                         context.fittedGainMap
+                                             ? context.gainmapFitMs
+                                             : std::chrono::duration<double, std::milli>(fitT1 - fitT0).count(),
+                                         mapWidth,
                                          mapHeight, colorRestored ? 1 : 0, context.ultraHdr.gainMapMinLog2,
                                          context.ultraHdr.gainMapMaxLog2, context.fittedGainMap ? "gpu" : "cpu");
                      if (!encodeParallel(mapEncodePixels, mapWidth, mapHeight, mapQuality, kGainMapSubsampling, requestId,

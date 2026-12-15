@@ -421,16 +421,22 @@ GainmapRecording recordGainmapAndReadback(RenderResources& resources, RenderComm
                                 (unsigned long long)rendered.requestId);
         }
         resources.gainmap().record(gri);
+        if (commands.timingPool())
+            vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 18);
         if (auto* fit = resources.gainMapFit())
             fit->record(commands.command(), resources.map().view, resources.output().view, rendered.width,
                         rendered.height, gri.params.writeHdrChromaticity, *rendered.gainMapFitParams);
-        if (commands.timingPool())
+        if (commands.timingPool()) {
+            vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 19);
             vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 9);
+        }
     } else if (commands.timingPool()) {
-        // Keep queries 8-9 written so the timing fetch below stays a
-        // fixed 12-query read (0ms when gainmap is off).
+        // Keep every gain map query written so the timing fetch stays a
+        // fixed read (0ms when gainmap is off).
         vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 8);
         vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 9);
+        vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 18);
+        vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), 19);
     }
 
     VkImageMemoryBarrier copyBarrier{};
@@ -561,7 +567,7 @@ RenderedStillCompletion executeStillRender(RenderResources& resources, RenderCom
             recordLocalTone(resources, commands, rendered, emit);
         } else if (commands.timingPool()) {
             // Skipped stages still own valid adjacent zero-duration timestamp pairs.
-            for (uint32_t i : {0u,1u,2u,3u,4u,5u,10u,11u,12u,13u,14u,15u,16u,17u})
+            for (uint32_t i : {0u,1u,2u,3u,4u,5u,10u,11u,12u,13u,14u,15u,16u,17u,18u,19u})
                 vkCmdWriteTimestamp(commands.command(), VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, commands.timingPool(), i);
         }
         // Every post-demosaic submission has completed (each chunk waits on its
