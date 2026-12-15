@@ -98,6 +98,15 @@ void syncFile(const std::string& path, bool directory = false) {
     close(fd);
     if (result != 0) throw std::runtime_error("capture_job_sync_failed");
 }
+void logDcpDropped(const std::string& path, const std::string& error) {
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_WARN, "RawrCamNative", "CAPTURE_JOB_DCP_DROPPED path=%s error=%s",
+                        path.c_str(), error.c_str());
+#else
+    (void)path;
+    (void)error;
+#endif
+}
 template <class A>
 void fields(A& a, metadata::CameraContextMetadata& v) {
     a(v.cameraContextGeneration, v.cameraId, v.lensId, v.geometry, v.rawPreviewCfa, v.camera2Cfa, v.lensFacing,
@@ -872,10 +881,16 @@ CaptureJob loadImpl(const std::string& path,
             if (hasDcp) r(dcpBytes);
             color::DcpProfilePtr dcp;
             // Saved from a parsed profile, so this parses; if not, the context's
-            // calibration still renders and the DNG falls back to plain matrices.
-            if (!dcpBytes.empty())
-                if (auto parsed = color::parseDcp(std::vector<uint8_t>(dcpBytes.begin(), dcpBytes.end())))
+            // calibration still renders, the DNG falls back to plain matrices,
+            // and the dropped profile is logged instead of failing silently.
+            if (!dcpBytes.empty()) {
+                std::string dcpError;
+                if (auto parsed =
+                        color::parseDcp(std::vector<uint8_t>(dcpBytes.begin(), dcpBytes.end()), &dcpError))
                     dcp = std::make_shared<const color::DcpProfile>(std::move(*parsed));
+                else
+                    logDcpDropped(path, dcpError.empty() ? "parse_failed" : dcpError);
+            }
             uint32_t mirror = 0;
             if (hasMirror) r(mirror);
             attachLensProfile(job, distortion, dcp, mirror & geometry::kLensMirrorMask);

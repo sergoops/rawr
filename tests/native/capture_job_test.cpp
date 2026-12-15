@@ -707,6 +707,26 @@ int main(int argc, char** argv) {
         };
         assert(same(loaded.frame.metadata.cameraContext));
         for (const auto& m : loaded.metadata) assert(same(m.cameraContext));
+        // A full-length job whose saved DCP bytes no longer parse still loads:
+        // the profile is dropped, the calibration and lens profile stay.
+        auto corrupt = withLens;
+        const auto attachCorruptDcp = [&](rawrcam::metadata::CameraContextMetadataPtr& context) {
+            auto copy = std::make_shared<rawrcam::metadata::CameraContextMetadata>(*context);
+            auto bad = std::make_shared<rawrcam::color::DcpProfile>(*dcpProfile);
+            bad->bytes = {'I', 'I', 0x52, 0x43, 0, 0};
+            copy->dcpProfile = std::move(bad);
+            context = std::move(copy);
+        };
+        attachCorruptDcp(corrupt.frame.metadata.cameraContext);
+        for (auto& m : corrupt.metadata) attachCorruptDcp(m.cameraContext);
+        const auto corruptPath =
+            jobPath(root, acquisition ? "lens-corrupt-acquired.dng" : "lens-corrupt-burst.dng");
+        save(corruptPath, corrupt, [&](size_t) { return j.frame.raw16; });
+        const auto corruptLoaded = load(corruptPath, [](CaptureJob&, size_t, const std::vector<uint8_t>&) {});
+        const auto& corruptContext = corruptLoaded.frame.metadata.cameraContext;
+        assert(corruptContext && corruptContext->profileDistortion &&
+               corruptContext->profileDistortion->fx == lens.fx && !corruptContext->dcpProfile);
+        for (const auto& m : corruptLoaded.metadata) assert(m.cameraContext && !m.cameraContext->dcpProfile);
     }
     // Strip loader's exact addressing contract still reads rows from either frame.
     {
