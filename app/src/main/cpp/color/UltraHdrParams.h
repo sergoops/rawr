@@ -1,6 +1,13 @@
 #pragma once
+#include <cstdint>
 #include <gainmap/GainmapCompute.h>
 namespace rawrcam::color {
+// Largest still frame whose full-resolution RGB gain map is fitted on the GPU
+// instead of the CPU (UltraHdrMapFit). Covers 50 MP (8192x6144 = 50.3 MP) with
+// headroom; capped below the uint32 pixel count and 2D dispatch limits. On the
+// GPU path the map stays one plane in VRAM (captureColor is implied by the
+// fit result) and never allocates the 2-plane CPU capture-color buffer.
+inline constexpr uint64_t kGainMapFitMaxPixels = 60'000'000;
 // Range of an already-fitted map. Display headroom follows the fitted ceiling;
 // the encoded channel range can extend beyond it to recover highlight colour.
 struct GainMapFitResult {

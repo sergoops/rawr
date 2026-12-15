@@ -562,6 +562,8 @@ void MfsrCaptureJob::runStages(Published& published) {
         jpegContext.output.appliedFccSteps = jpegContext.develop.fccSteps;
         // The develop's stage timings: without them the TIMINGS Image Processing block reads all zeros.
         rawrcam::capture::applySingleFrameDevelopTimings(jpegContext.output, *result);
+        // Use the range fitted on the GPU by the same develop instead of re-fitting the map on the CPU.
+        jpegContext.output.fittedGainMap = completed.fittedGainMap;
         outputInfo.demosaicLabel = "single-frame demosaic on the stitched merge";
         outputInfo.jpegInput = "stitched strip merge CFA";
         outputInfo.chromaDenoiseLabel = result->context && result->context->chromaDenoise
@@ -1335,12 +1337,12 @@ void MfsrCaptureJob::runStages(Published& published) {
                 renderedContext.gainmapParams = uh.toGainmapParams();
                 const auto& crop = job->referenceMetadata.cameraContext;
                 // Fit the same pixels the JPEG writer will encode. Diagnostics sample the original wide map.
+                // Not tied to the merge algorithm: both Rexture and HDR+ Quality share this render path.
                 const bool cropEdges = crop && (crop->cropLeft || crop->cropRight || crop->cropTop || crop->cropBottom);
                 const uint64_t pixels = uint64_t(renderedContext.width) * renderedContext.height;
-                if (tuning.mergeAlgorithm == kMergeAlgorithmRexture && uh.enabled && uh.fullResMap &&
-                    uh.gamma == 1.f && uh.gainMapMinLog2 == 0.f && uh.gainMapMaxLog2 > 0.f &&
-                    uh.offsetSdr > 0.f && uh.offsetHdr > 0.f &&
-                    !cropEdges && !renderedContext.diagnosticsEnabled && pixels <= 13'000'000)
+                if (uh.enabled && uh.fullResMap && uh.gamma == 1.f && uh.gainMapMinLog2 == 0.f &&
+                    uh.gainMapMaxLog2 > 0.f && uh.offsetSdr > 0.f && uh.offsetHdr > 0.f &&
+                    !cropEdges && !renderedContext.diagnosticsEnabled && pixels <= color::kGainMapFitMaxPixels)
                     renderedContext.gainMapFitParams = uh;
                 // HDR gainmap input is camera RGB: same calibrated matrix the
                 // tonemap/film path uses (never the AP1->sRGB default).

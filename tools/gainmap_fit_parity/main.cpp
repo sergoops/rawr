@@ -335,6 +335,7 @@ int main() try {
         makeCase("capturecolor_512x384", 512, 384, true, 0xCAFEu),
         makeCase("brightness_4000x3000", 4000, 3000, false, 0xBEEFu),
         makeCase("capturecolor_2048x1536", 2048, 1536, true, 0xF00Du),
+        makeCase("capturecolor_8192x6144_50mp", 8192, 6144, true, 0x50F0u),
     };
     bool allOk = true;
     for (const auto& tc : cases) allOk = compareCase(r, tc) && allOk;

@@ -972,9 +972,9 @@ std::vector<uint8_t> RendererEngine::render(DngSource& source, const std::string
         context.hasGainmapCst = true;
         // Same contract as single-frame capture: fit the wide-range map on
         // the GPU while it is still in VRAM for full-resolution RGB maps up
-        // to 13 MP; larger frames and diagnostic dumps keep the CPU fit.
+        // to kGainMapFitMaxPixels; diagnostic dumps keep the CPU fit.
         const uint64_t pixels = uint64_t(w) * h;
-        if (!context.diagnosticsEnabled && pixels <= 13'000'000u) {
+        if (!context.diagnosticsEnabled && pixels <= rawrcam::color::kGainMapFitMaxPixels) {
             rawrcam::color::UltraHdrParams uh;
             uh.enabled = true;
             uh.gainMapMinLog2 = context.gainmapParams.minLog2;
