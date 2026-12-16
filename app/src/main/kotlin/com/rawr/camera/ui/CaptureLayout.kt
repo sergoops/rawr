@@ -79,7 +79,6 @@ import com.rawr.camera.ui.controls.controlTrayHeight
 import com.rawr.camera.ui.controls.DrawerBaseHeight
 import com.rawr.camera.ui.controls.RulerPanel
 import com.rawr.camera.ui.controls.VideoControlState
-import com.rawr.camera.ui.controls.VendorTrayHeight
 import com.rawr.camera.ui.controls.VideoRecordTimer
 import com.rawr.camera.vendorvideo.VendorVideoUiState
 import com.rawr.camera.ui.viewfinder.CaptureViewfinder
@@ -287,7 +286,7 @@ internal fun PhysicalCaptureLayout(
     BoxWithConstraints(modifier) {
         val monitorHeight = if (arrangement.monitorStrip) CaptureDimens.MonitorHeight else 0.dp
         val viewfinderMaxHeight = (maxHeight - CaptureDimens.TopBarHeight - monitorHeight -
-            if (vendorActive) VendorTrayHeight else controlTrayHeight(arrangement)).coerceAtLeast(1.dp)
+            controlTrayHeight(arrangement)).coerceAtLeast(1.dp)
         val viewfinderWidth = minOf(maxWidth, viewfinderMaxHeight * .75f)
         val photoFrame = DpSize(viewfinderWidth, viewfinderWidth * 4f / 3f)
         // A little taller than the bottom drawer; longer pages scroll inside it.

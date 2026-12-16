@@ -195,24 +195,11 @@ internal fun ControlTray(
     drag: TrayDrag,
     modifier: Modifier
 ) {
-    if (vendorActive) {
-        VendorControlTray(
-            state = context.state,
-            dispatch = context.dispatch,
-            vendor = vendorState,
-            callbacks = vendorCallbacks,
-            latestImageUri = latestImageUri,
-            onOpenLatestImage = onOpenLatestImage,
-            onOpenRenderer = onOpenRenderer,
-            modifier = modifier
-        )
-        return
-    }
     val state = context.state
     val dispatch = context.dispatch
-    val overlay = context.overPreview
+    val overlay = if (vendorActive) true else context.overPreview
     val photo = state.captureMode == CaptureMode.Photo
-    val videoLocked = context.videoLocked
+    val videoLocked = if (vendorActive) vendorState.busy || vendorState.recording else context.videoLocked
     val arrangement = context.quick.arrangement
     // Minimal leaves the lenses, the shutter, the gallery and Photo/Video, also while customizing (it has no slots to edit).
     val minimal = arrangement.minimal
@@ -304,16 +291,33 @@ internal fun ControlTray(
             // On top of what it overlaps on a short screen, so its buttons keep their whole touch area.
             Modifier.zIndex(1f).trayBlock(LensInsets.top, LensInsets.bottom, TrayRow.Lenses).testTag(CaptureTestTags.trayRow(TrayRow.Lenses))
                 .draggable(TrayRow.Lenses)
-        ) { CameraRow(); Grip(LensInsets.top) }
+        ) {
+            if (vendorActive) {
+                VendorLensRail(
+                    vendor = vendorState,
+                    locked = videoLocked,
+                    overlay = overlay,
+                    onSelectLens = vendorCallbacks.onSelectLens,
+                    modifier = Modifier.fillMaxWidth().height(CameraRowHeight)
+                )
+            } else {
+                CameraRow()
+                Grip(LensInsets.top)
+            }
+        }
         @Composable
         fun Exposure() = Box(
-            Modifier.trayBlock(ExposureInsets.top, ExposureInsets.bottom, TrayRow.Controls).testTag(CaptureTestTags.trayRow(TrayRow.Controls))
+            Modifier.fillMaxWidth().height(CaptureDimens.ExposureControlHeight)
+                .trayBlock(ExposureInsets.top, ExposureInsets.bottom, TrayRow.Controls)
+                .testTag(CaptureTestTags.trayRow(TrayRow.Controls))
                 .draggable(TrayRow.Controls)
         ) {
-            SliderRow()
-            // While customizing the row only moves: its rulers and scrubbers are covered, so a drag on them drags the row.
-            if (editing != null) Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { } })
-            Grip(ExposureInsets.top)
+            if (!vendorActive) {
+                SliderRow()
+                // While customizing the row only moves: its rulers and scrubbers are covered, so a drag on them drags the row.
+                if (editing != null) Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { } })
+                Grip(ExposureInsets.top)
+            }
         }
 
         @Composable
@@ -328,12 +332,12 @@ internal fun ControlTray(
                 Modifier.fillMaxWidth().trayBlock(ClusterInsets.top, ClusterInsets.bottom, TrayRow.Shutter).height(ClusterBoxHeight)
                     .testTag(CaptureTestTags.trayRow(TrayRow.Shutter)).draggable(TrayRow.Shutter)
                     // A long press on the cluster itself, between and around its buttons, starts rearranging.
-                    .then(if (editing == null) Modifier.pointerInput(Unit) {
+                    .then(if (editing == null && !vendorActive) Modifier.pointerInput(Unit) {
                         detectTapGestures(onLongPress = { onStartEditing() })
                     } else Modifier)
             ) {
                 Grip(ClusterInsets.top)
-                if (arrangement.galleryPlace != GalleryPlace.Footer) {
+                if (!vendorActive && arrangement.galleryPlace != GalleryPlace.Footer) {
                     // Bigger than in the footer, and centred in what is left between the screen's edge and the nearest
                     // button label: the room beside the slot columns, plus the empty margin inside each column.
                     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -353,31 +357,59 @@ internal fun ControlTray(
                         }
                     }
                 }
-                ClusterDividers(shownLeft.size, shownRight.size, center)
-                Row(
-                    Modifier.align(Alignment.Center).fillMaxHeight().width(ClusterSlotWidth * 2 + center),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val actionModifier = Modifier.fillMaxWidth().height(ClusterSlotHeight)
-                    Column(Modifier.width(ClusterSlotWidth), verticalArrangement = Arrangement.spacedBy(ClusterRowGap)) {
-                        shownLeft.forEach { Slot(it, actionModifier) }
-                    }
-                    Box(Modifier.width(center), contentAlignment = Alignment.Center) {
-                        Box(if (editing != null) Modifier.alpha(.3f) else Modifier) {
-                            if (photo) {
-                                Shutter(dispatch, Modifier, state.selfTimerRemainingMs != null, state.longExposure)
-                            } else {
-                                VideoRecordButton(
-                                    videoControls, state.orientation, onToggleVideoRecording,
-                                    countingDown = state.selfTimerRemainingMs != null
-                                )
-                            }
+                val actionModifier = Modifier.fillMaxWidth().height(ClusterSlotHeight)
+                if (vendorActive) {
+                    ClusterDividers(left = 0, right = 2, center = center)
+                    Row(
+                        Modifier.align(Alignment.Center).fillMaxHeight().width(ClusterSlotWidth * 2 + center),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Rawr Video has slots on both sides; keep the left column's room so the shutter stays centred.
+                        Spacer(Modifier.width(ClusterSlotWidth))
+                        Box(Modifier.width(center), contentAlignment = Alignment.Center) {
+                            VideoRecordButton(
+                                state = VideoControlState(recording = vendorState.recording, busy = vendorState.busy),
+                                orientation = state.orientation,
+                                onClick = vendorCallbacks.onToggleRecording
+                            )
                         }
-                        // No captures while rearranging.
-                        if (editing != null) Box(Modifier.size(ShutterTouchSize).pointerInput(Unit) { detectTapGestures { } })
+                        Column(Modifier.width(ClusterSlotWidth), verticalArrangement = Arrangement.spacedBy(ClusterRowGap)) {
+                            VendorResolutionButton(
+                                vendorState, videoLocked, overlay, state.orientation, vendorCallbacks.onSelectMode,
+                                actionModifier
+                            )
+                            VendorFpsButton(
+                                vendorState, videoLocked, overlay, state.orientation, vendorCallbacks.onSelectMode,
+                                actionModifier
+                            )
+                        }
                     }
-                    Column(Modifier.width(ClusterSlotWidth), verticalArrangement = Arrangement.spacedBy(ClusterRowGap)) {
-                        shownRight.forEach { Slot(it, actionModifier) }
+                } else {
+                    ClusterDividers(shownLeft.size, shownRight.size, center)
+                    Row(
+                        Modifier.align(Alignment.Center).fillMaxHeight().width(ClusterSlotWidth * 2 + center),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.width(ClusterSlotWidth), verticalArrangement = Arrangement.spacedBy(ClusterRowGap)) {
+                            shownLeft.forEach { Slot(it, actionModifier) }
+                        }
+                        Box(Modifier.width(center), contentAlignment = Alignment.Center) {
+                            Box(if (editing != null) Modifier.alpha(.3f) else Modifier) {
+                                if (photo) {
+                                    Shutter(dispatch, Modifier, state.selfTimerRemainingMs != null, state.longExposure)
+                                } else {
+                                    VideoRecordButton(
+                                        videoControls, state.orientation, onToggleVideoRecording,
+                                        countingDown = state.selfTimerRemainingMs != null
+                                    )
+                                }
+                            }
+                            // No captures while rearranging.
+                            if (editing != null) Box(Modifier.size(ShutterTouchSize).pointerInput(Unit) { detectTapGestures { } })
+                        }
+                        Column(Modifier.width(ClusterSlotWidth), verticalArrangement = Arrangement.spacedBy(ClusterRowGap)) {
+                            shownRight.forEach { Slot(it, actionModifier) }
+                        }
                     }
                 }
             }
@@ -405,20 +437,20 @@ internal fun ControlTray(
             Box(Modifier.align(Alignment.Center)) {
                 ModeSelectorRow(
                     activeMode = state.captureMode,
-                    vendorActive = false,
-                    vendorAvailable = VendorVideoCatalog.available(),
+                    vendorActive = vendorActive,
+                    vendorAvailable = vendorActive || VendorVideoCatalog.available(),
                     locked = videoLocked,
                     overlay = overlay,
                     mutedLabel = context.mutedLabel,
                     onSelectMode = { dispatch(SetCaptureMode(it)) },
                     onEnterVendor = vendorCallbacks.onEnterMode,
-                    onExitVendor = {}
+                    onExitVendor = vendorCallbacks.onExitMode
                 )
             }
             // ^ opens the bottom drawer (the swipe-up), v the top drawer (the pull-down); a drawer with no
             // pages has no chevron.
             // They stay while customizing, so showing or hiding them is seen at once, but do nothing then.
-            if (arrangement.drawerArrows) Row(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp)) {
+            if (!vendorActive && arrangement.drawerArrows) Row(Modifier.align(Alignment.CenterEnd).padding(end = 6.dp)) {
                 if (arrangement.bottomDrawer.isNotEmpty()) {
                     DrawerChevron(CaptureTestTags.BOTTOM_DRAWER_OPEN, "Bottom drawer", up = true, enabled = !videoLocked && editing == null) {
                         context.onOpenDrawer(DrawerEdge.Bottom, null)
