@@ -654,7 +654,7 @@ bool validateModeEntry(const Json& mode, const std::string& path, const FixedMod
         error = sessionPath + ": missing";
         return false;
     }
-    if (!allowed(*session, {"class", "template"}, sessionPath, error)) return false;
+    if (!allowed(*session, {"class", "template", "operationMode"}, sessionPath, error)) return false;
     std::string sessionClass, templateName;
     if (!readString(*session, "class", sessionPath, sessionClass, error)) return false;
     if (sessionClass != "regular") {
@@ -665,6 +665,14 @@ bool validateModeEntry(const Json& mode, const std::string& path, const FixedMod
     if (templateName != "record") {
         error = sessionPath + ".template: only record is supported";
         return false;
+    }
+    if (session->find("operationMode")) {
+        long long opMode = 0;
+        if (!readInt(*session, "operationMode", sessionPath, opMode, error)) return false;
+        if (opMode < 0 || opMode > 0x7fffffffLL) {
+            error = sessionPath + ".operationMode: out of range";
+            return false;
+        }
     }
     const Json* streams = mode.find("streams");
     if (!streams) {
@@ -690,8 +698,8 @@ bool validateModeEntry(const Json& mode, const std::string& path, const FixedMod
         if (!allowed(*snapshot, {"kind", "buffers"}, snapPath, error)) return false;
         std::string kind;
         if (!readString(*snapshot, "kind", snapPath, kind, error)) return false;
-        if (kind != "yuv420") {
-            error = snapPath + ".kind: expected yuv420";
+        if (kind != "yuv420" && kind != "jpeg") {
+            error = snapPath + ".kind: expected yuv420 or jpeg";
             return false;
         }
         long long buffers = 0;
@@ -709,7 +717,7 @@ bool validateModeEntry(const Json& mode, const std::string& path, const FixedMod
     }
     if (const Json* pub = mode.find("public")) {
         const std::string pubPath = path + ".public";
-        if (!allowed(*pub, {"videoStabilization", "opticalStabilization"}, pubPath, error)) return false;
+        if (!allowed(*pub, {"videoStabilization", "opticalStabilization", "cropRegion"}, pubPath, error)) return false;
         for (const char* field : {"videoStabilization", "opticalStabilization"}) {
             if (has(*pub, field)) {
                 std::string value;
@@ -718,6 +726,26 @@ bool validateModeEntry(const Json& mode, const std::string& path, const FixedMod
                     error = pubPath + "." + field + ": unsupported value " + value;
                     return false;
                 }
+            }
+        }
+        if (const Json* crop = pub->find("cropRegion")) {
+            const std::string cropPath = pubPath + ".cropRegion";
+            if (crop->kind != Json::Kind::Array || crop->items.size() != 4) {
+                error = cropPath + ": expected [left,top,right,bottom] integers";
+                return false;
+            }
+            long long values[4] = {0, 0, 0, 0};
+            for (size_t index = 0; index < 4; ++index) {
+                const Json& item = crop->items[index];
+                if (item.kind != Json::Kind::Number || !item.integer) {
+                    error = cropPath + ": expected [left,top,right,bottom] integers";
+                    return false;
+                }
+                values[index] = item.intValue;
+            }
+            if (values[0] < 0 || values[1] < 0 || values[2] <= values[0] || values[3] <= values[1]) {
+                error = cropPath + ": must satisfy 0 <= left < right and 0 <= top < bottom";
+                return false;
             }
         }
     }

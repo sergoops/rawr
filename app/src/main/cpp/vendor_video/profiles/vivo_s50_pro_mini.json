@@ -20,13 +20,18 @@
       "modes": {
         "1080p30": {
           "flashMode": "off",
-          "session": { "class": "regular", "template": "record" },
+          "session": { "class": "regular", "template": "record", "operationMode": 0 },
           "streams": {
             "preview": { "kind": "surfaceTexture" },
-            "encoder": { "kind": "encoderSurface" }
+            "encoder": { "kind": "encoderSurface" },
+            "snapshot": { "kind": "jpeg", "buffers": 52 }
           },
           "aeFpsRange": "exactOr30Floor",
-          "public": { "videoStabilization": "on", "opticalStabilization": "off" },
+          "public": {
+            "videoStabilization": "on",
+            "opticalStabilization": "on",
+            "cropRegion": [479, 358, 3137, 2352]
+          },
           "requestKeys": [
             { "tag": "com.vivo.current_ui_module", "type": "int32", "values": [3] },
             { "tag": "vivo.control.eis.config.enable", "type": "int32", "values": [14] },
@@ -34,9 +39,6 @@
             { "tag": "vivo.control.uiSwitch_state", "type": "int32", "values": [0] },
             { "tag": "vivo.control.session.uiSwitch_state", "type": "int32", "values": [0] },
             { "tag": "vivo.control.session.seamlesscontrol", "type": "int32", "values": [1] },
-            { "tag": "vivo.control.lotAlgo.enable", "type": "int32", "values": [1] },
-            { "tag": "vivo.control.twoPassNRSupport", "type": "int32", "values": [1] },
-            { "tag": "vivo.control.distortion_correction", "type": "int32", "values": [1] },
             { "tag": "vivo.control.videoEvent", "type": "int32", "values": [1] },
             { "tag": "vivo.control.isNativeMode", "type": "int32", "values": [0] },
             { "tag": "vivo.control.streamsUsage", "type": "int32Array", "values": [3, 1, 0, 0] },
@@ -53,23 +55,24 @@
         "1080p60": {
           "fallbackMode": "1080p30",
           "flashMode": "off",
-          "session": { "class": "regular", "template": "record" },
+          "session": { "class": "regular", "template": "record", "operationMode": 61448 },
           "streams": {
             "preview": { "kind": "surfaceTexture" },
-            "encoder": { "kind": "encoderSurface" }
+            "encoder": { "kind": "encoderSurface" },
+            "snapshot": { "kind": "jpeg", "buffers": 52 }
           },
           "aeFpsRange": "exactOr30Floor",
-          "public": { "videoStabilization": "on", "opticalStabilization": "off" },
+          "public": { "videoStabilization": "on", "opticalStabilization": "on" },
           "requestKeys": [
             { "tag": "com.vivo.current_ui_module", "type": "int32", "values": [3] },
-            { "tag": "vivo.control.EISsolution", "type": "int32", "values": [2] },
+            { "tag": "vivo.control.eis.config.enable", "type": "int32", "values": [0] },
+            { "tag": "vivo.control.EISsolution", "type": "int32", "values": [3] },
             { "tag": "vivo.control.uiSwitch_state", "type": "int32", "values": [16] },
             { "tag": "vivo.control.session.uiSwitch_state", "type": "int32", "values": [16] },
             { "tag": "vivo.control.seamlesscontrol", "type": "int32", "values": [2] },
             { "tag": "vivo.control.session.seamlesscontrol", "type": "int32", "values": [2] },
-            { "tag": "vivo.control.lotAlgo.enable", "type": "int32", "values": [1] },
-            { "tag": "vivo.control.twoPassNRSupport", "type": "int32", "values": [1] },
-            { "tag": "vivo.control.distortion_correction", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.streamsUsage", "type": "int32Array", "values": [3, 1, 0, 0] },
+            { "tag": "vivo.control.currentModeEx", "type": "int64", "values": [16384] },
             { "tag": "vivo.control.videoMode", "type": "int32", "values": [1080] },
             { "tag": "vivo.control.videoFrameRate", "type": "int32", "values": [60] }
           ],
@@ -82,13 +85,18 @@
         "4k30": {
           "fallbackMode": "1080p30",
           "flashMode": "off",
-          "session": { "class": "regular", "template": "record" },
+          "session": { "class": "regular", "template": "record", "operationMode": 0 },
           "streams": {
             "preview": { "kind": "surfaceTexture" },
-            "encoder": { "kind": "encoderSurface" }
+            "encoder": { "kind": "encoderSurface" },
+            "snapshot": { "kind": "jpeg", "buffers": 52 }
           },
           "aeFpsRange": "exactOr30Floor",
-          "public": { "videoStabilization": "on", "opticalStabilization": "off" },
+          "public": {
+            "videoStabilization": "on",
+            "opticalStabilization": "on",
+            "cropRegion": [478, 359, 3137, 2352]
+          },
           "requestKeys": [
             { "tag": "com.vivo.current_ui_module", "type": "int32", "values": [3] },
             { "tag": "vivo.control.eis.config.enable", "type": "int32", "values": [14] },
@@ -96,9 +104,6 @@
             { "tag": "vivo.control.uiSwitch_state", "type": "int32", "values": [0] },
             { "tag": "vivo.control.session.uiSwitch_state", "type": "int32", "values": [0] },
             { "tag": "vivo.control.session.seamlesscontrol", "type": "int32", "values": [1] },
-            { "tag": "vivo.control.lotAlgo.enable", "type": "int32", "values": [1] },
-            { "tag": "vivo.control.twoPassNRSupport", "type": "int32", "values": [1] },
-            { "tag": "vivo.control.distortion_correction", "type": "int32", "values": [1] },
             { "tag": "vivo.control.videoEvent", "type": "int32", "values": [1] },
             { "tag": "vivo.control.isNativeMode", "type": "int32", "values": [0] },
             { "tag": "vivo.control.streamsUsage", "type": "int32Array", "values": [3, 1, 0, 0] },
@@ -115,13 +120,14 @@
         "4k60": {
           "fallbackMode": "4k30",
           "flashMode": "off",
-          "session": { "class": "regular", "template": "record" },
+          "session": { "class": "regular", "template": "record", "operationMode": 61448 },
           "streams": {
             "preview": { "kind": "surfaceTexture" },
-            "encoder": { "kind": "encoderSurface" }
+            "encoder": { "kind": "encoderSurface" },
+            "snapshot": { "kind": "jpeg", "buffers": 52 }
           },
           "aeFpsRange": "exactOr30Floor",
-          "public": { "videoStabilization": "on", "opticalStabilization": "off" },
+          "public": { "videoStabilization": "on", "opticalStabilization": "on" },
           "requestKeys": [
             { "tag": "com.vivo.current_ui_module", "type": "int32", "values": [3] },
             { "tag": "vivo.control.eis.config.enable", "type": "int32", "values": [0] },
@@ -130,6 +136,8 @@
             { "tag": "vivo.control.session.uiSwitch_state", "type": "int32", "values": [16] },
             { "tag": "vivo.control.seamlesscontrol", "type": "int32", "values": [2] },
             { "tag": "vivo.control.session.seamlesscontrol", "type": "int32", "values": [2] },
+            { "tag": "vivo.control.streamsUsage", "type": "int32Array", "values": [3, 1, 0, 0] },
+            { "tag": "vivo.control.currentModeEx", "type": "int64", "values": [16384] },
             { "tag": "vivo.control.videoMode", "type": "int32", "values": [4000] },
             { "tag": "vivo.control.videoFrameRate", "type": "int32", "values": [60] }
           ],

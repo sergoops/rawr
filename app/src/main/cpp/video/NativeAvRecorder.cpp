@@ -1,5 +1,6 @@
-#include "video/HevcLogMetadata.h"
-#include "video/NativeAvRecorder.h"
+ #include "video/HevcLogMetadata.h"
+ #include "video/NativeAvRecorder.h"
+ #include "video/NativeEncoderSlot.h"
 
 #include <android/log.h>
 #include <media/NdkMediaFormat.h>
@@ -43,7 +44,8 @@ bool NativeAvRecorder::supportsTimestampPolicy(TimestampPolicy policy) noexcept 
     return policy == TimestampPolicy::PreserveRealtime;
 }
 
-NativeAvRecorder::NativeAvRecorder(int outputFd, Settings settings) : outputFd_(outputFd), settings_(settings) {
+NativeAvRecorder::NativeAvRecorder(int outputFd, Settings settings, NativeEncoderSlot* slot)
+    : outputFd_(outputFd), settings_(settings), slot_(slot) {
     if (outputFd_ < 0 || settings_.width <= 0 || settings_.height <= 0 || (settings_.width & 1) != 0 ||
         (settings_.height & 1) != 0 || (settings_.fps != 24 && settings_.fps != 30 && settings_.fps != 60) ||
         settings_.bitrate < 1'000'000 ||
@@ -62,6 +64,19 @@ NativeAvRecorder::~NativeAvRecorder() { (void)stop(); }
 int64_t NativeAvRecorder::bootNs() noexcept { return clockNs(CLOCK_BOOTTIME); }
 
 void NativeAvRecorder::configureVideo() {
+    if (slot_) {
+        std::string error;
+        videoCodec_ = slot_->takePreparedCodec(error);
+        if (!videoCodec_)
+            throw std::runtime_error("prepared HEVC encoder unavailable: " + error);
+        videoCodecName_ = slot_->preparedCodecName();
+        requireMedia(AMediaCodec_start(videoCodec_), "start prepared HEVC");
+        videoCodecStarted_ = true;
+        __android_log_print(ANDROID_LOG_INFO, "RawrNativeVideo",
+                            "VIDEO_ENCODER_SLOT_STARTED codec=%s %dx%d fps=%d bitrate=%d", videoCodecName_.c_str(),
+                            settings_.width, settings_.height, settings_.fps, settings_.bitrate);
+        return;
+    }
     videoCodec_ = AMediaCodec_createEncoderByType("video/hevc");
     if (!videoCodec_) throw std::runtime_error("HEVC encoder unavailable");
     char* codecName = nullptr;
@@ -131,6 +146,7 @@ void NativeAvRecorder::configureVideo() {
     requireMedia(AMediaCodec_createInputSurface(videoCodec_, &inputWindow_), "create HEVC input surface");
     if (!inputWindow_) throw std::runtime_error("HEVC input surface is null");
     requireMedia(AMediaCodec_start(videoCodec_), "start HEVC");
+    videoCodecStarted_ = true;
 }
 
 void NativeAvRecorder::configureAudio() {
@@ -177,6 +193,7 @@ void NativeAvRecorder::configureAudio() {
     AMediaFormat_delete(format);
     requireMedia(configured, "configure AAC");
     requireMedia(AMediaCodec_start(audioCodec_), "start AAC");
+    audioCodecStarted_ = true;
 }
 
 void NativeAvRecorder::start() {
@@ -681,18 +698,24 @@ void NativeAvRecorder::cleanup() noexcept {
     }
     if (videoThread_.joinable()) videoThread_.join();
     if (audioCodec_) {
-        (void)AMediaCodec_stop(audioCodec_);
+        if (audioCodecStarted_) (void)AMediaCodec_stop(audioCodec_);
         (void)AMediaCodec_delete(audioCodec_);
         audioCodec_ = nullptr;
+        audioCodecStarted_ = false;
     }
     if (videoCodec_) {
-        (void)AMediaCodec_stop(videoCodec_);
+        if (videoCodecStarted_) (void)AMediaCodec_stop(videoCodec_);
         (void)AMediaCodec_delete(videoCodec_);
         videoCodec_ = nullptr;
+        videoCodecStarted_ = false;
     }
     if (inputWindow_) {
         ANativeWindow_release(inputWindow_);
         inputWindow_ = nullptr;
+    }
+    if (slot_) {
+        slot_->endRecording();
+        slot_ = nullptr;
     }
     muxer_.reset();
     if (outputFd_ >= 0) {

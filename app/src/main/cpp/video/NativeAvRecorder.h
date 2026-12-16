@@ -19,6 +19,8 @@
 
 namespace rawrcam::video {
 
+class NativeEncoderSlot;
+
 // Shares the video-mode microphone (AudioInput), owns both hardware encoders, their drain threads, and the
 // muxer. The UI hands over one MediaStore fd and the resulting encoder Surface.
 class NativeAvRecorder final {
@@ -68,7 +70,7 @@ public:
         bool externalInput = false;
     };
 
-    NativeAvRecorder(int outputFd, Settings settings);
+    NativeAvRecorder(int outputFd, Settings settings, NativeEncoderSlot* slot = nullptr);
     ~NativeAvRecorder();
     NativeAvRecorder(const NativeAvRecorder&) = delete;
     NativeAvRecorder& operator=(const NativeAvRecorder&) = delete;
@@ -121,6 +123,9 @@ private:
     std::string videoCodecName_;
     AMediaCodec* audioCodec_ = nullptr;
     ANativeWindow* inputWindow_ = nullptr;
+    NativeEncoderSlot* slot_ = nullptr;
+    bool videoCodecStarted_ = false;
+    bool audioCodecStarted_ = false;
     std::shared_ptr<AudioInput> audioInput_;
     // Next audio PTS after the last queued block; the AAC EOS timestamp.
     int64_t audioEndUs_ = 0;

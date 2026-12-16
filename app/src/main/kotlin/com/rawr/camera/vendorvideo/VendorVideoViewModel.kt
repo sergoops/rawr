@@ -5,7 +5,6 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
-import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -38,6 +37,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 data class VendorVideoTelemetry(
     val shutterNs: Long? = null,
@@ -70,9 +74,9 @@ data class VendorVideoUiState(
 )
 
 /**
- * Lifecycle/controller for the vendor video mode: catalog/profile selection, public Camera2 preview,
- * vendor recording session (gate/key40 + encoder surface), native HEVC/AAC recorder, MediaStore/recovery and
- * fallback down [VendorVideoMode.fallbackMode].
+ * Lifecycle/controller for the vendor video mode: catalog/profile selection, one persistent vendor Camera2
+ * session for preview and recording (preview + persistent encoder + snapshot outputs), native HEVC/AAC
+ * recorder, MediaStore/recovery and fallback down [VendorVideoMode.fallbackMode].
  */
 class VendorVideoViewModel(application: Application) : AndroidViewModel(application) {
     private val context: Context = application.applicationContext
@@ -103,10 +107,19 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     private var audioBitrateKbps = 192
     private var encoderSettings = VideoEncoderConfig()
 
+    private val slotLock = Any()
+    private var encoderSlotHandle = 0L
+    private var encoderSlotSurface: Surface? = null
+    private var encoderSlotKey: String? = null
+    private val restarting = AtomicBoolean(false)
+    private val pendingStarts = AtomicInteger(0)
+
     private var recorder: NativeExternalRecorder? = null
     private var starting = false
     private var stopping = false
+    @Volatile private var stopRecordingInProgress = false
     private var pendingStart: PendingStart? = null
+    private var pendingStartAwaitingSession: PendingStart? = null
     private var timerJob: Job? = null
     private var startedAtMs = 0L
 
@@ -117,15 +130,21 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         var lastError: String? = null
     )
 
+    private data class StopOutcome(
+        val result: Result<Unit>,
+        val keepSession: Boolean
+    )
+
     private class NativeExternalRecorder(
         val handle: Long,
-        val surface: Surface,
         val uri: android.net.Uri,
         val index: File,
         val journal: File,
         val displayName: String,
     ) {
-        var finished = false
+        @Volatile var finished = false
+        val done = CountDownLatch(1)
+        @Volatile var result: Result<Unit>? = null
     }
 
     private sealed class StartOutcome {
@@ -183,10 +202,22 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onPreviewDestroyed() {
         Log.i(TAG, "PREVIEW_DESTROYED session=${session != null} surface=${previewSurface != null}")
-        closeSession()
-        previewSurface?.let { runCatching { it.release() } }
+        if (_state.value.recording || recorder != null || starting || stopping) {
+            previewTexture = null
+            onHostStop()
+            return
+        }
+        val old = session
+        session = null
+        val surface = previewSurface
         previewSurface = null
         previewTexture = null
+        _state.value = _state.value.copy(telemetry = VendorVideoTelemetry(), busy = false, status = "")
+        cleanupScope.launch {
+            runCatching { old?.close() }
+            releaseEncoderSlot()
+            surface?.let { runCatching { it.release() } }
+        }
     }
 
     fun onHostStart() {
@@ -202,17 +233,15 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * Called from Activity.onStop: stop any active recording, release the camera and the vendor gate, and leave no
-     * pending MediaStore item behind. Camera teardown and MP4 finalization run on an IO scope so onStop does not ANR.
+     * Called from Activity.onStop: stop any active recording, release the camera, encoder slot and vendor gate,
+     * and leave no pending MediaStore item behind. Teardown and MP4 finalization run on an IO scope so onStop does
+     * not ANR.
      */
     fun onHostStop() {
         Log.i(TAG, "HOST_STOP session=${session != null} recorder=${recorder != null} rotation=${_state.value.previewRotationDegrees}")
-        val pendingRecorder = synchronized(startLock) {
+        synchronized(startLock) {
             hostStopped = true
             startGeneration++
-            val pending = inFlightStart
-            inFlightStart = null
-            pending
         }
         errorAfterPreviewReady = null
         timerJob?.cancel()
@@ -224,6 +253,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         starting = false
         stopping = false
         pendingStart = null
+        pendingStartAwaitingSession = null
         val surface = previewSurface
         previewSurface = null
         _state.value = _state.value.copy(
@@ -231,13 +261,24 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             telemetry = VendorVideoTelemetry()
         )
         cleanupScope.launch {
+            val waitDeadline = SystemClock.elapsedRealtime() + HOST_STOP_WAIT_MS
+            while ((pendingStarts.get() > 0 || stopRecordingInProgress || restarting.get()) &&
+                SystemClock.elapsedRealtime() < waitDeadline) {
+                Thread.sleep(20L)
+            }
+            val leftover = synchronized(startLock) {
+                val pending = inFlightStart
+                inFlightStart = null
+                pending
+            }
             if (activeRecorder != null) {
-                finishExternalRecording(activeSession, activeRecorder, publish = true, waitForBoundary = true)
+                finishExternalRecordingOnStop(activeSession, activeRecorder, publish = true)
             } else {
-                runCatching { activeSession?.stopVendorSession() }
                 runCatching { activeSession?.close() }
             }
-            if (pendingRecorder != null) runCatching { finishRecorder(pendingRecorder, publish = false) }
+            if (leftover != null) runCatching { finishRecorder(leftover, publish = false) }
+            runCatching { activeSession?.close() }
+            releaseEncoderSlot()
             surface?.let { runCatching { it.release() } }
         }
     }
@@ -265,8 +306,10 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         if (starting || stopping || _state.value.recording || _state.value.busy) return
         val lens = _state.value.lens ?: return
         val mode = lens.modes.firstOrNull { it.id == id } ?: return
+        if (_state.value.mode?.id == id) return
         prefs.edit().putString(modeKey(lens.id), mode.id).apply()
         applyMode(lens, mode)
+        restartPreview()
     }
 
     fun setBitrateMbps(value: Int) {
@@ -274,8 +317,10 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         val mode = _state.value.mode ?: return
         val lens = _state.value.lens ?: return
         val clamped = value.coerceIn(mode.encoder.bitrateRangeMbps.first, mode.encoder.bitrateRangeMbps.last)
+        if (clamped == _state.value.bitrateMbps) return
         prefs.edit().putInt(bitrateKey(lens.id, mode.id), clamped).apply()
         _state.value = _state.value.copy(bitrateMbps = clamped)
+        restartPreview()
     }
 
     fun toggleRecording(displayRotationDegrees: Int) {
@@ -337,8 +382,22 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun restartPreview() {
         if (hostStopped) return
-        closeSession()
-        startPreviewIfReady()
+        if (!restarting.compareAndSet(false, true)) return
+        val old = session
+        session = null
+        pendingStartAwaitingSession = null
+        _state.value = _state.value.copy(telemetry = VendorVideoTelemetry())
+        cleanupScope.launch {
+            try {
+                runCatching { old?.close() }
+                releaseEncoderSlot()
+            } finally {
+                viewModelScope.launch {
+                    restarting.set(false)
+                    if (!hostStopped) startPreviewIfReady()
+                }
+            }
+        }
     }
 
     /** Restores the idle preview after a failed vendor session while keeping the error visible. */
@@ -354,38 +413,90 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         restartPreview()
     }
 
+    private fun ensureEncoderSlot(lens: VendorVideoLens, mode: VendorVideoMode): Surface {
+        synchronized(slotLock) {
+            val bitrate = _state.value.bitrateMbps.coerceIn(
+                mode.encoder.bitrateRangeMbps.first, mode.encoder.bitrateRangeMbps.last
+            ) * 1_000_000
+            val bitrateMode = if (mode.encoder.cbr) 2 else 1
+            val key = "${profile?.id.orEmpty()}:${lens.id}:${mode.id}:$bitrate:${mode.encoder.maxBFrames}"
+            val existingSurface = encoderSlotSurface
+            if (encoderSlotHandle != 0L && encoderSlotKey == key && existingSurface != null) return existingSurface
+            releaseEncoderSlotLocked()
+            val handle = engine.nativePrepareEncoderSlot(
+                mode.width, mode.height, mode.fps, bitrate, mode.fps, bitrateMode, mode.encoder.maxBFrames, 8
+            )
+            check(handle != 0L) { "Native encoder slot did not start" }
+            val surface = engine.nativeEncoderSlotSurface(handle)
+            encoderSlotHandle = handle
+            encoderSlotSurface = surface
+            encoderSlotKey = key
+            Log.i(TAG, "ENCODER_SLOT_READY key=$key handle=$handle")
+            return surface
+        }
+    }
+
+    private fun releaseEncoderSlot() {
+        synchronized(slotLock) { releaseEncoderSlotLocked() }
+    }
+
+    private fun releaseEncoderSlotLocked() {
+        encoderSlotSurface?.let { runCatching { it.release() } }
+        encoderSlotSurface = null
+        val handle = encoderSlotHandle
+        encoderSlotHandle = 0L
+        encoderSlotKey = null
+        if (handle != 0L) {
+            runCatching { engine.nativeReleaseEncoderSlot(handle) }.onFailure {
+                Log.w(TAG, "ENCODER_SLOT_RELEASE_FAILED error=${it.message}")
+            }
+        }
+    }
+
     private fun startPreviewIfReady() {
         val profile = profile ?: return
         val surface = previewSurface ?: return
         val lens = _state.value.lens ?: return
         val mode = _state.value.mode ?: return
-        if (!cameraGranted || hostStopped || session != null) return
-        if (starting || stopping || _state.value.recording) return
+        if (!cameraGranted || hostStopped || session != null || restarting.get()) return
+        if (stopping || _state.value.recording) return
+        if (starting && pendingStartAwaitingSession == null) return
+        val encoderSurface = try {
+            ensureEncoderSlot(lens, mode)
+        } catch (error: Throwable) {
+            val message = "Encoder slot failed: ${error.message}"
+            Log.e(TAG, "ENCODER_SLOT_FAILED error=${error.message}")
+            errorAfterPreviewReady = message
+            _state.value = _state.value.copy(busy = false, status = "", error = message)
+            return
+        }
         Log.i(TAG, "OPEN_PREVIEW display=$displayRotationDegrees rotation=${_state.value.previewRotationDegrees} lens=${lens.id} mode=${mode.id}")
         _state.value = _state.value.copy(busy = true, status = "Opening camera", error = errorAfterPreviewReady)
+        val ref = AtomicReference<VendorVideoSession?>()
         val created = VendorVideoSession(
             context = context,
             profile = profile,
             gate = gate,
-            onState = { status -> _state.value = _state.value.copy(status = status) },
-            onReady = { onSessionReady() },
-            onError = { message -> onSessionError(message) },
-            onTelemetry = { telemetry -> _state.value = _state.value.copy(telemetry = telemetry) }
+            previewSurface = surface,
+            encoderSurface = encoderSurface,
+            lens = lens,
+            mode = mode,
+            onState = { status -> if (session === ref.get()) _state.value = _state.value.copy(status = status) },
+            onReady = { if (session === ref.get()) onSessionReady() },
+            onError = { message -> if (session === ref.get()) onSessionError(message) },
+            onTelemetry = { telemetry ->
+                if (session === ref.get()) _state.value = _state.value.copy(telemetry = telemetry)
+            }
         )
+        ref.set(created)
         session = created
-        created.openPreview(surface, lens, mode)
+        created.open()
         refreshRotation()
     }
 
-    private fun closeSession() {
-        session?.close()
-        session = null
-        _state.value = _state.value.copy(telemetry = VendorVideoTelemetry())
-    }
-
     private fun refreshRotation() {
-        val session = session ?: return
-        val rotation = session.sensorRotationFor(displayRotationDegrees)
+        val rotation = session?.sensorRotationFor(displayRotationDegrees)
+        if (rotation == null) return
         val previous = _state.value.previewRotationDegrees
         if (rotation != previous) {
             Log.i(TAG, "PREVIEW_ROTATION $previous -> $rotation session=true display=$displayRotationDegrees")
@@ -394,52 +505,68 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun onSessionReady() {
-        Log.i(TAG, "SESSION_READY starting=$starting rotation=${_state.value.previewRotationDegrees} display=$displayRotationDegrees")
+        Log.i(TAG, "SESSION_READY starting=$starting awaiting=${pendingStartAwaitingSession != null} rotation=${_state.value.previewRotationDegrees} display=$displayRotationDegrees")
         refreshRotation()
-        if (starting) {
-            starting = false
-            stopping = false
-            pendingStart = null
-            startedAtMs = SystemClock.elapsedRealtime()
-            _state.value = _state.value.copy(
-                recording = true, busy = false, status = "", error = null, elapsedMs = 0L
-            )
-            startTimer()
-        } else if (!stopRecordingInProgress && !stopping) {
+        val awaiting = pendingStartAwaitingSession
+        if (awaiting != null) {
+            pendingStartAwaitingSession = null
+            startNativeAndRecording(awaiting, awaiting.index)
+            return
+        }
+        if (!stopRecordingInProgress && !stopping) {
             val restoredError = errorAfterPreviewReady
             errorAfterPreviewReady = null
             _state.value = _state.value.copy(busy = false, status = "", error = restoredError)
         }
     }
 
-    private var stopRecordingInProgress = false
-
     private fun onSessionError(message: String) {
+        Log.w(TAG, "SESSION_ERROR message=$message starting=$starting stopping=$stopping")
+        if (stopping || stopRecordingInProgress) return
+        val failedSession = session
         if (starting) {
             val pending = pendingStart
             val rec = recorder
             recorder = null
+            session = null
             starting = false
-            viewModelScope.launch {
-                if (rec != null) {
-                    withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
-                }
+            pendingStartAwaitingSession = null
+            _state.value = _state.value.copy(telemetry = VendorVideoTelemetry())
+            cleanupScope.launch {
+                if (rec != null) runCatching { finishRecorder(rec, publish = false) }
+                runCatching { failedSession?.close() }
+                releaseEncoderSlot()
                 if (hostStopped) return@launch
-                if (pending != null && pending.index + 1 < pending.chain.size) {
-                    attemptStart(pending, pending.index + 1)
-                } else {
-                    restorePreviewWithError(message)
+                viewModelScope.launch {
+                    if (rec != null && pending != null && pending.index + 1 < pending.chain.size) {
+                        pending.lastError = message
+                        prepareModeForStart(pending, pending.index + 1)
+                    } else {
+                        errorAfterPreviewReady = message
+                        _state.value = _state.value.copy(
+                            busy = false, status = "", recording = false, elapsedMs = 0L, error = message
+                        )
+                        restartPreview()
+                    }
                 }
             }
             return
         }
         if (_state.value.recording || recorder != null) {
-            stopRecordingAfterError(message)
+            stopRecordingAfterError(message, failedSession)
             return
         }
-        if (stopping || stopRecordingInProgress) return
+        session = null
+        pendingStart = null
+        pendingStartAwaitingSession = null
         errorAfterPreviewReady = null
-        _state.value = _state.value.copy(busy = false, status = "", error = message)
+        _state.value = _state.value.copy(
+            busy = false, status = "", error = message, telemetry = VendorVideoTelemetry()
+        )
+        cleanupScope.launch {
+            runCatching { failedSession?.close() }
+            releaseEncoderSlot()
+        }
     }
 
     private fun beginStartRecording(rotationDegrees: Int) {
@@ -450,14 +577,14 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         }
         val lens = _state.value.lens ?: return
         val mode = _state.value.mode ?: return
-        val session = session
-        if (session == null || previewSurface == null) {
+        if (session == null || previewSurface == null || encoderSlotHandle == 0L) {
             _state.value = _state.value.copy(error = "Camera is not ready")
             return
         }
         val chain = lens.fallbackChain(mode.id).ifEmpty { listOf(mode) }
-        pendingStart = PendingStart(chain, 0, rotationDegrees)
-        attemptStart(pendingStart!!, 0)
+        val pending = PendingStart(chain, 0, rotationDegrees)
+        pendingStart = pending
+        attemptStart(pending, 0)
     }
 
     private fun attemptStart(pending: PendingStart, index: Int) {
@@ -471,8 +598,67 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         }
         val lens = _state.value.lens ?: return
         val mode = pending.chain[index]
+        val activeSession = session
+        if (_state.value.mode?.id != mode.id || activeSession == null) {
+            prefs.edit().putString(modeKey(lens.id), mode.id).apply()
+            applyMode(lens, mode)
+            prepareModeForStart(pending, index)
+            return
+        }
+        startNativeAndRecording(pending, index)
+    }
+
+    private fun prepareModeForStart(pending: PendingStart, index: Int) {
+        if (hostStopped) {
+            pendingStart = null
+            pendingStartAwaitingSession = null
+            starting = false
+            return
+        }
+        val lens = _state.value.lens ?: return
+        val mode = pending.chain.getOrNull(index) ?: run {
+            restorePreviewWithError(pending.lastError ?: "Could not start recording")
+            return
+        }
         prefs.edit().putString(modeKey(lens.id), mode.id).apply()
         applyMode(lens, mode)
+        val next = PendingStart(pending.chain, index, pending.rotationDegrees, pending.lastError)
+        pendingStart = next
+        pendingStartAwaitingSession = next
+        starting = true
+        stopping = false
+        stopRecordingInProgress = false
+        _state.value = _state.value.copy(
+            busy = true, status = "Preparing ${mode.label}", error = null, recording = false, elapsedMs = 0L
+        )
+        restartPreview()
+    }
+
+    private fun startNativeAndRecording(pending: PendingStart, index: Int) {
+        if (hostStopped) {
+            pendingStart = null
+            return
+        }
+        val lens = _state.value.lens ?: return
+        val mode = pending.chain.getOrNull(index) ?: run {
+            restorePreviewWithError(pending.lastError ?: "Could not start recording")
+            return
+        }
+        val activeSession = session
+        if (activeSession == null) {
+            if (index + 1 < pending.chain.size) {
+                pending.lastError = "Camera is not ready"
+                prepareModeForStart(pending, index + 1)
+            } else {
+                restorePreviewWithError("Camera is not ready")
+            }
+            return
+        }
+        val slotHandle = synchronized(slotLock) { encoderSlotHandle }
+        if (slotHandle == 0L) {
+            restorePreviewWithError("Encoder slot is not ready")
+            return
+        }
         starting = true
         stopRecordingInProgress = false
         _state.value = _state.value.copy(
@@ -481,66 +667,87 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         pendingStart = PendingStart(pending.chain, index, pending.rotationDegrees, pending.lastError)
         val generation = synchronized(startLock) { ++startGeneration }
         val rotationDegrees = pending.rotationDegrees
+        pendingStarts.incrementAndGet()
         viewModelScope.launch {
-            val outcome = withContext(NonCancellable + Dispatchers.IO) {
-                val attempt = runCatching { startRecorder(lens, mode, rotationDegrees) }
-                val candidate = attempt.getOrNull()
-                if (candidate == null) {
-                    StartOutcome.Failed(attempt.exceptionOrNull() ?: IllegalStateException("Could not start recording"))
-                } else {
-                    val accepted = synchronized(startLock) {
-                        if (hostStopped || generation != startGeneration) false
-                        else {
-                            inFlightStart = candidate
-                            true
+            try {
+                val outcome = withContext(NonCancellable + Dispatchers.IO) {
+                    val attempt = runCatching { startRecorder(lens, mode, rotationDegrees, slotHandle) }
+                    val candidate = attempt.getOrNull()
+                    if (candidate == null) {
+                        StartOutcome.Failed(attempt.exceptionOrNull() ?: IllegalStateException("Could not start recording"))
+                    } else {
+                        val accepted = synchronized(startLock) {
+                            if (hostStopped || generation != startGeneration) false
+                            else {
+                                inFlightStart = candidate
+                                true
+                            }
+                        }
+                        if (accepted) {
+                            StartOutcome.Started(candidate)
+                        } else {
+                            runCatching { finishRecorder(candidate, publish = false) }
+                            StartOutcome.Discarded
                         }
                     }
-                    if (accepted) {
-                        StartOutcome.Started(candidate)
+                }
+                if (outcome is StartOutcome.Discarded) return@launch
+                if (outcome is StartOutcome.Failed) {
+                    starting = false
+                    if (hostStopped || generation != startGeneration) return@launch
+                    val message = outcome.error.message ?: "Could not start recording"
+                    if (index + 1 < pending.chain.size) {
+                        pending.lastError = message
+                        prepareModeForStart(pending, index + 1)
                     } else {
-                        runCatching { finishRecorder(candidate, publish = false) }
-                        StartOutcome.Discarded
+                        restorePreviewWithError(message)
+                    }
+                    return@launch
+                }
+                val rec = (outcome as StartOutcome.Started).recorder
+                val accepted = synchronized(startLock) {
+                    if (hostStopped || generation != startGeneration || inFlightStart !== rec) false
+                    else {
+                        inFlightStart = null
+                        true
                     }
                 }
-            }
-            if (outcome is StartOutcome.Discarded) return@launch
-            if (outcome is StartOutcome.Failed) {
-                starting = false
-                if (hostStopped || generation != startGeneration) return@launch
-                if (index + 1 < pending.chain.size) {
-                    pending.lastError = outcome.error.message ?: "Could not start recording"
-                    attemptStart(pending, index + 1)
-                } else {
-                    restorePreviewWithError(outcome.error.message ?: "Could not start recording")
+                if (!accepted) {
+                    withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+                    return@launch
                 }
-                return@launch
-            }
-            val rec = (outcome as StartOutcome.Started).recorder
-            val accepted = synchronized(startLock) {
-                if (hostStopped || generation != startGeneration || inFlightStart !== rec) false
-                else {
-                    inFlightStart = null
-                    true
+                recorder = rec
+                val currentSession = session
+                if (currentSession == null) {
+                    recorder = null
+                    starting = false
+                    withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+                    restorePreviewWithError("Camera is not ready")
+                    return@launch
                 }
+                if (currentSession.startRecording()) {
+                    starting = false
+                    stopping = false
+                    pendingStart = null
+                    pendingStartAwaitingSession = null
+                    startedAtMs = SystemClock.elapsedRealtime()
+                    _state.value = _state.value.copy(
+                        recording = true, busy = false, status = "", error = null, elapsedMs = 0L
+                    )
+                    startTimer()
+                }
+            } finally {
+                pendingStarts.decrementAndGet()
             }
-            if (!accepted) {
-                withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
-                return@launch
-            }
-            recorder = rec
-            val activeSession = session
-            if (activeSession == null) {
-                recorder = null
-                starting = false
-                withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
-                restorePreviewWithError("Camera is not ready")
-                return@launch
-            }
-            activeSession.startVendorRecording(rec.surface, lens, mode)
         }
     }
 
-    private fun startRecorder(lens: VendorVideoLens, mode: VendorVideoMode, rotationDegrees: Int): NativeExternalRecorder {
+    private fun startRecorder(
+        lens: VendorVideoLens,
+        mode: VendorVideoMode,
+        rotationDegrees: Int,
+        slotHandle: Long
+    ): NativeExternalRecorder {
         if (mode.encoder.mime != "video/hevc" || mode.encoder.profile != "main" || mode.encoder.bitDepth != 8) {
             throw IllegalArgumentException("Unsupported encoder ${mode.encoder.mime} ${mode.encoder.profile}")
         }
@@ -556,7 +763,6 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         val journal = File(recoveryRoot, "$stem.jsonl")
         var fd = -1
         var handle = 0L
-        var surface: Surface? = null
         try {
             fd = requireNotNull(context.contentResolver.openFileDescriptor(uri, "rw")).use { it.detachFd() }
             val bitrate = (_state.value.bitrateMbps.coerceIn(
@@ -565,18 +771,15 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             val bitrateMode = if (mode.encoder.cbr) 2 else 1
             val intraFrames = mode.fps
             val audio = audioInput
-            handle = engine.nativeStart(
-                fd, mode.width, mode.height, mode.fps, bitrate, intraFrames, rotation, bitrateMode,
+            handle = engine.nativeStartFromSlot(
+                slotHandle, fd, mode.fps, bitrate, intraFrames, rotation, bitrateMode,
                 mode.encoder.maxBFrames, audio.channels, audioBitrateKbps * 1000, audio.preset,
                 audio.deviceId(context), audio.gainDb.toFloat(), audio.lowCutHz, 0, 8,
                 VideoTimestampPolicy.REALTIME.nativeId, Build.MANUFACTURER.orEmpty(), Build.MODEL.orEmpty(),
                 "RAWR ${BuildConfig.VERSION_NAME}", "Vendor Video", "Rec.709 / sRGB", "BT.709", false,
-                index.path, null, captureTime, true
+                index.path, null, captureTime
             )
             check(handle != 0L) { "Native recorder did not start" }
-            val encoderSurface = engine.nativeSurface(handle)
-            checkNotNull(encoderSurface) { "Encoder surface unavailable at ${mode.width}×${mode.height}" }
-            surface = encoderSurface
             val start = JSONObject()
                 .put("event", "start").put("uri", uri.toString())
                 .put("displayName", displayName).put("saveLocationId", saveLocationId)
@@ -596,10 +799,9 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
                 .put("metadataGamut", "Rec.709 / sRGB").put("metadataTransfer", "BT.709")
                 .put("vendorProfile", profile?.id).put("vendorLens", lens.id).put("vendorMode", mode.id)
             journal.appendText(start.toString() + "\n")
-            return NativeExternalRecorder(handle, encoderSurface, uri, index, journal, displayName)
+            return NativeExternalRecorder(handle, uri, index, journal, displayName)
         } catch (error: Throwable) {
             if (handle != 0L) runCatching { engine.nativeStop(handle) }
-            surface?.let { runCatching { it.release() } }
             runCatching { outputStore.delete(uri) }
             runCatching { index.delete() }
             runCatching { journal.delete() }
@@ -609,13 +811,29 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
 
     /** Stops native recorder; publishes on success, deletes pending output and index on any failure. */
     private fun finishRecorder(rec: NativeExternalRecorder, publish: Boolean): Result<Unit> {
-        synchronized(rec) {
-            if (rec.finished) return Result.success(Unit)
-            rec.finished = true
+        val owner = synchronized(rec) {
+            if (rec.finished) false else {
+                rec.finished = true
+                true
+            }
         }
+        if (!owner) {
+            runCatching { rec.done.await(8000L, TimeUnit.MILLISECONDS) }
+            return rec.result ?: Result.success(Unit)
+        }
+        val outcome = try {
+            finishRecorderInner(rec, publish)
+        } catch (error: Throwable) {
+            Result.failure(error)
+        }
+        rec.result = outcome
+        rec.done.countDown()
+        return outcome
+    }
+
+    private fun finishRecorderInner(rec: NativeExternalRecorder, publish: Boolean): Result<Unit> {
         val json = runCatching { JSONObject(engine.nativeStop(rec.handle)) }
             .getOrElse { JSONObject().put("ok", false).put("error", it.message.orEmpty()) }
-        rec.surface.let { runCatching { it.release() } }
         val ok = json.optBoolean("ok", false)
         if (ok && publish) {
             val publishResult = runCatching { outputStore.publish(rec.uri) }
@@ -647,46 +865,36 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         return Result.failure(IllegalStateException(reason))
     }
 
-    /** Stops both tracks at the button boundary; blocks on IO while the last pre-boundary camera frames drain. */
-    private fun finishExternalRecording(
+    /** Finalizes a recording when leaving the host: wait for the stop boundary, close the camera, stop native. */
+    private fun finishExternalRecordingOnStop(
         activeSession: VendorVideoSession?,
-        rec: NativeExternalRecorder?,
-        publish: Boolean,
-        waitForBoundary: Boolean,
+        rec: NativeExternalRecorder,
+        publish: Boolean
     ): Result<Unit> {
         val startedAt = SystemClock.elapsedRealtime()
-        var boundaryReached = !waitForBoundary || rec == null
-        if (rec != null) {
-            runCatching { engine.nativeStopAudio(rec.handle) }
-            if (waitForBoundary) {
-                val deadline = SystemClock.elapsedRealtime() + STOP_DRAIN_MAX_MS
-                while (SystemClock.elapsedRealtime() < deadline) {
-                    if (runCatching { engine.nativeStopBoundaryReached(rec.handle) }.getOrDefault(false)) {
-                        boundaryReached = true
-                        break
-                    }
-                    Thread.sleep(20L)
-                }
+        var boundaryReached = false
+        runCatching { engine.nativeStopAudio(rec.handle) }
+        val deadline = SystemClock.elapsedRealtime() + STOP_DRAIN_MAX_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { engine.nativeStopBoundaryReached(rec.handle) }.getOrDefault(false)) {
+                boundaryReached = true
+                break
             }
+            Thread.sleep(20L)
         }
         val drainedAt = SystemClock.elapsedRealtime()
-        // Camera requests stayed live after the tap so in-flight frames kept arriving; the stop boundary was
-        // reached in the encoder, so stopping repeating now can no longer cut frames captured before the tap.
-        runCatching { activeSession?.stopVendorRepeating() }
-        val result = if (rec != null) finishRecorder(rec, publish = publish) else Result.success(Unit)
-        val finishedAt = SystemClock.elapsedRealtime()
-        runCatching { activeSession?.stopVendorSession() }
-        val sessionAt = SystemClock.elapsedRealtime()
         runCatching { activeSession?.close() }
+        val closedAt = SystemClock.elapsedRealtime()
+        val result = finishRecorder(rec, publish = publish)
         Log.i(
-            "RawrVendorVideo",
-            "VENDOR_VIDEO_STOP drainMs=${drainedAt - startedAt} boundaryReached=$boundaryReached " +
-                "finishMs=${finishedAt - drainedAt} sessionMs=${sessionAt - finishedAt} " +
-                "closeMs=${SystemClock.elapsedRealtime() - sessionAt}"
+            TAG,
+            "VENDOR_VIDEO_STOP_ON_HOST drainMs=${drainedAt - startedAt} boundaryReached=$boundaryReached " +
+                "closeMs=${closedAt - drainedAt} finishMs=${SystemClock.elapsedRealtime() - closedAt}"
         )
         return result
     }
 
+    /** Normal stop: stop audio at the tap, wait for video drain, switch to preview-only, keep the session alive. */
     private fun stopRecording() {
         if (stopRecordingInProgress) return
         stopRecordingInProgress = true
@@ -698,29 +906,66 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         val activeSession = session
         _state.value = _state.value.copy(recording = false, busy = true, status = "Stopping")
         viewModelScope.launch {
-            val result = withContext(NonCancellable + Dispatchers.IO) {
-                finishExternalRecording(activeSession, rec, publish = true, waitForBoundary = true)
+            val outcome = withContext(NonCancellable + Dispatchers.IO) {
+                val startedAt = SystemClock.elapsedRealtime()
+                var boundaryReached = rec == null
+                if (rec != null) {
+                    runCatching { engine.nativeStopAudio(rec.handle) }
+                    val deadline = SystemClock.elapsedRealtime() + STOP_DRAIN_MAX_MS
+                    while (SystemClock.elapsedRealtime() < deadline) {
+                        if (runCatching { engine.nativeStopBoundaryReached(rec.handle) }.getOrDefault(false)) {
+                            boundaryReached = true
+                            break
+                        }
+                        Thread.sleep(20L)
+                    }
+                }
+                val drainedAt = SystemClock.elapsedRealtime()
+                val previewOnlyConfirmed = boundaryReached && activeSession != null &&
+                    activeSession.requestPreviewOnlyAndWait(PREVIEW_ONLY_WAIT_MS)
+                val kept = boundaryReached && previewOnlyConfirmed
+                val closedAt = SystemClock.elapsedRealtime()
+                if (!kept) runCatching { activeSession?.close() }
+                val result = if (rec != null) finishRecorder(rec, publish = true) else Result.success(Unit)
+                if (!kept) releaseEncoderSlot()
+                Log.i(
+                    TAG,
+                    "VENDOR_VIDEO_STOP drainMs=${drainedAt - startedAt} boundaryReached=$boundaryReached " +
+                        "previewOnly=$previewOnlyConfirmed closeMs=${if (kept) 0L else SystemClock.elapsedRealtime() - drainedAt} " +
+                        "finishMs=${SystemClock.elapsedRealtime() - closedAt} sessionKept=$kept"
+                )
+                StopOutcome(result, kept)
             }
             stopping = false
             stopRecordingInProgress = false
             if (hostStopped) return@launch
-            val restartPreview = activeSession != null && session === activeSession
-            if (restartPreview) session = null
-            val error = result.exceptionOrNull()?.let { "Recording failed: ${it.message ?: "could not finalize file"}" }
-            if (error == null) {
-                errorAfterPreviewReady = null
-                _state.value = _state.value.copy(
-                    busy = false, status = "", error = null, elapsedMs = 0L
-                )
-            } else {
-                errorAfterPreviewReady = error
-                _state.value = _state.value.copy(busy = false, status = "", elapsedMs = 0L, error = error)
+            val error = outcome.result.exceptionOrNull()?.let {
+                "Recording failed: ${it.message ?: "could not finalize file"}"
             }
-            if (restartPreview) restartPreview()
+            if (outcome.keepSession && session === activeSession) {
+                if (error == null) {
+                    errorAfterPreviewReady = null
+                    _state.value = _state.value.copy(
+                        busy = false, status = "", error = null, elapsedMs = 0L
+                    )
+                } else {
+                    errorAfterPreviewReady = error
+                    _state.value = _state.value.copy(
+                        busy = false, status = "", elapsedMs = 0L, error = error
+                    )
+                }
+            } else {
+                if (session === activeSession) session = null
+                errorAfterPreviewReady = error
+                _state.value = _state.value.copy(
+                    busy = false, status = "", elapsedMs = 0L, error = error
+                )
+                restartPreview()
+            }
         }
     }
 
-    private fun stopRecordingAfterError(message: String) {
+    private fun stopRecordingAfterError(message: String, failedSession: VendorVideoSession?) {
         if (stopRecordingInProgress) return
         stopRecordingInProgress = true
         timerJob?.cancel()
@@ -728,23 +973,23 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         stopping = true
         val rec = recorder
         recorder = null
-        val activeSession = session
         _state.value = _state.value.copy(recording = false, busy = true, status = "Stopping")
         viewModelScope.launch {
             withContext(NonCancellable + Dispatchers.IO) {
-                finishExternalRecording(activeSession, rec, publish = false, waitForBoundary = false)
+                runCatching { failedSession?.close() }
+                if (rec != null) runCatching { finishRecorder(rec, publish = false) }
+                releaseEncoderSlot()
             }
             stopping = false
             stopRecordingInProgress = false
             if (hostStopped) return@launch
-            val restartPreview = activeSession != null && session === activeSession
-            if (restartPreview) session = null
+            if (session === failedSession) session = null
             val error = "Recording failed: $message"
             errorAfterPreviewReady = error
             _state.value = _state.value.copy(
                 busy = false, status = "", elapsedMs = 0L, error = error
             )
-            if (restartPreview) restartPreview()
+            restartPreview()
         }
     }
 
@@ -768,6 +1013,8 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         const val TAG = "RawrVendorVideo"
         // Upper bound for waiting until the encoder has drained every camera frame captured before the stop tap.
         const val STOP_DRAIN_MAX_MS = 2000L
+        const val PREVIEW_ONLY_WAIT_MS = 1000L
+        const val HOST_STOP_WAIT_MS = 6000L
         const val KEY_LENS = "vendor.lens"
         fun modeKey(lensId: String) = "vendor.lens.$lensId.mode"
         fun bitrateKey(lensId: String, modeId: String) = "vendor.lens.$lensId.$modeId.bitrateMbps"

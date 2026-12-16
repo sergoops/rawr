@@ -30,9 +30,12 @@ data class VendorVideoMode(
     val flashMode: String,
     val encoder: VendorVideoEncoder,
     val snapshotBuffers: Int?,
+    val snapshotKind: String?,
+    val operationMode: Int,
     val aeFpsRange: String,
     val videoStabilization: String,
     val opticalStabilization: String,
+    val cropRegion: List<Int>?,
     val sessionKeys: List<VendorVideoKey>,
     val requestKeys: List<VendorVideoKey>
 ) {
@@ -140,6 +143,7 @@ object VendorVideoCatalog {
             val pub = mode.optJSONObject("public")
             val enc = mode.getJSONObject("encoder")
             val range = enc.getJSONArray("bitrateRangeMbps")
+            val snapshot = streams.optJSONObject("snapshot")
             VendorVideoMode(
                 id = fixed.id,
                 uiOrder = fixed.uiOrder,
@@ -157,10 +161,15 @@ object VendorVideoCatalog {
                     cbr = enc.getBoolean("cbr"),
                     maxBFrames = enc.getInt("maxBFrames")
                 ),
-                snapshotBuffers = streams.optJSONObject("snapshot")?.optInt("buffers"),
+                snapshotBuffers = snapshot?.optInt("buffers"),
+                snapshotKind = snapshot?.optString("kind"),
+                operationMode = mode.getJSONObject("session").optInt("operationMode", 0),
                 aeFpsRange = mode.getString("aeFpsRange"),
                 videoStabilization = pub?.optString("videoStabilization") ?: "default",
                 opticalStabilization = pub?.optString("opticalStabilization") ?: "default",
+                cropRegion = pub?.optJSONArray("cropRegion")?.takeIf { it.length() == 4 }?.let { array ->
+                    List(4) { index -> array.getInt(index) }
+                },
                 sessionKeys = parseKeys(mode.optJSONArray("sessionKeys")),
                 requestKeys = parseKeys(mode.optJSONArray("requestKeys"))
             )
