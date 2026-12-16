@@ -284,7 +284,7 @@ internal fun PhysicalCaptureLayout(
     val bodyShifted by remember { derivedStateOf { bodyShift() > 0 } }
 
     BoxWithConstraints(modifier) {
-        val monitorHeight = if (!vendorActive && arrangement.monitorStrip) CaptureDimens.MonitorHeight else 0.dp
+        val monitorHeight = if (arrangement.monitorStrip) CaptureDimens.MonitorHeight else 0.dp
         val viewfinderMaxHeight = (maxHeight - CaptureDimens.TopBarHeight - monitorHeight -
             if (vendorActive) VendorTrayHeight else controlTrayHeight(arrangement)).coerceAtLeast(1.dp)
         val viewfinderWidth = minOf(maxWidth, viewfinderMaxHeight * .75f)
@@ -531,11 +531,12 @@ internal fun PhysicalCaptureLayout(
                     }
                 }
             }
-            if (!vendorActive && arrangement.monitorStrip) Box(
+            if (arrangement.monitorStrip) Box(
                 Modifier.fillMaxWidth().height(CaptureDimens.MonitorHeight)
                     .background(Color.Black)
             ) {
-                if (isVideo && videoControls.recording) VideoTimingMonitor(videoControls, showAudioMeter = false)
+                if (vendorActive) VendorVideoMonitor(vendorState.telemetry)
+                else if (isVideo && videoControls.recording) VideoTimingMonitor(videoControls, showAudioMeter = false)
                 else if (!minimal) monitor()
             }
         }

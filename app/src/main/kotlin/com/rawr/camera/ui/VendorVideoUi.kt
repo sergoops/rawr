@@ -183,3 +183,29 @@ internal fun VendorErrorOverlay(
         }
     }
 }
+
+/** Same bottom strip as the stock modes; vendor Camera2 exposes only applied exposure/focus/frame timing. */
+@Composable
+internal fun VendorVideoMonitor(telemetry: com.rawr.camera.vendorvideo.VendorVideoTelemetry) {
+    val format = com.rawr.camera.model.ExposureFormat
+    val unavailable = Color.White.copy(alpha = .45f)
+    com.rawr.camera.ui.viewfinder.MonitorStrip(
+        listOf(
+            com.rawr.camera.ui.viewfinder.MonitorEntry("WB", "—", unavailable),
+            com.rawr.camera.ui.viewfinder.MonitorEntry(
+                "SS", telemetry.shutterNs?.let(format::formatShutterNs) ?: "—"
+            ),
+            com.rawr.camera.ui.viewfinder.MonitorEntry("ISO", telemetry.iso?.toString() ?: "—"),
+            com.rawr.camera.ui.viewfinder.MonitorEntry(
+                "EV", telemetry.ev?.let(format::formatEv) ?: "—"
+            ),
+            com.rawr.camera.ui.viewfinder.MonitorEntry(
+                "FOC", telemetry.focusDiopters?.let(format::formatFocusDistance) ?: "—"
+            ),
+            com.rawr.camera.ui.viewfinder.MonitorEntry(
+                "FPS", telemetry.fps?.let { "%.2f".format(it) } ?: "—"
+            ),
+            com.rawr.camera.ui.viewfinder.MonitorEntry("BST", "—", unavailable)
+        )
+    )
+}

@@ -39,6 +39,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
+data class VendorVideoTelemetry(
+    val shutterNs: Long? = null,
+    val iso: Int? = null,
+    val ev: Double? = null,
+    val focusDiopters: Float? = null,
+    val fps: Double? = null
+)
+
 data class VendorVideoUiState(
     val profileAvailable: Boolean = false,
     val profileId: String = "",
@@ -57,7 +65,8 @@ data class VendorVideoUiState(
     val error: String? = null,
     val previewRotationDegrees: Int = 0,
     val mirror: Boolean = false,
-    val cameraGranted: Boolean = false
+    val cameraGranted: Boolean = false,
+    val telemetry: VendorVideoTelemetry = VendorVideoTelemetry()
 )
 
 /**
@@ -208,7 +217,10 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         pendingStart = null
         val surface = previewSurface
         previewSurface = null
-        _state.value = _state.value.copy(recording = false, busy = false, status = "", elapsedMs = 0L)
+        _state.value = _state.value.copy(
+            recording = false, busy = false, status = "", elapsedMs = 0L,
+            telemetry = VendorVideoTelemetry()
+        )
         cleanupScope.launch {
             if (activeRecorder != null) {
                 finishExternalRecording(activeSession, activeRecorder, publish = true, waitForBoundary = true)
@@ -346,7 +358,8 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             gate = gate,
             onState = { status -> _state.value = _state.value.copy(status = status) },
             onReady = { onSessionReady() },
-            onError = { message -> onSessionError(message) }
+            onError = { message -> onSessionError(message) },
+            onTelemetry = { telemetry -> _state.value = _state.value.copy(telemetry = telemetry) }
         )
         session = created
         created.openPreview(surface, lens, mode)
@@ -355,6 +368,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     private fun closeSession() {
         session?.close()
         session = null
+        _state.value = _state.value.copy(telemetry = VendorVideoTelemetry())
     }
 
     private fun refreshRotation() {

@@ -7,6 +7,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
@@ -23,6 +25,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private const val TELEMETRY_INTERVAL_MS = 200L
+
 /**
  * Camera2 driver for the vendor video mode. The idle preview session is public Camera2 (TEMPLATE_PREVIEW, no gate);
  * recording switches the same camera device to a vendor session: gate, vendor session/request keys, preview +
@@ -35,7 +39,8 @@ class VendorVideoSession(
     private val gate: VendorCameraGate,
     private val onState: (String) -> Unit,
     private val onReady: () -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val onTelemetry: (VendorVideoTelemetry) -> Unit = {}
 ) {
     private val manager = context.getSystemService(CameraManager::class.java)
     private val mainExecutor = ContextCompat.getMainExecutor(context)
@@ -59,6 +64,45 @@ class VendorVideoSession(
     private var openRetries = 0
     private var idleRetries = 0
     private val failedKeys = mutableSetOf<String>()
+    private var lastTelemetry: VendorVideoTelemetry? = null
+    private var lastTelemetryAtMs = 0L
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult
+        ) {
+            if (closed) return
+            val telemetry = telemetryFrom(result)
+            if (telemetry == lastTelemetry) return
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (lastTelemetry != null && now - lastTelemetryAtMs < TELEMETRY_INTERVAL_MS) return
+            lastTelemetry = telemetry
+            lastTelemetryAtMs = now
+            onTelemetry(telemetry)
+        }
+    }
+
+    private fun telemetryFrom(result: TotalCaptureResult): VendorVideoTelemetry {
+        val shutterNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.takeIf { it > 0L }
+        val iso = result.get(CaptureResult.SENSOR_SENSITIVITY)?.takeIf { it > 0 }
+        val frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION)?.takeIf { it > 0L }
+        val focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.takeIf { it.isFinite() }
+        val ev = runCatching {
+            val compensation = result.get(CaptureResult.CONTROL_AE_EXPOSURE_COMPENSATION)
+                ?: return@runCatching null
+            val step = config?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toDouble()
+                ?: return@runCatching null
+            if (step == 0.0) null else compensation * step
+        }.getOrNull()
+        return VendorVideoTelemetry(
+            shutterNs = shutterNs,
+            iso = iso,
+            ev = ev,
+            focusDiopters = focus,
+            fps = frameDurationNs?.let { 1_000_000_000.0 / it.toDouble() }
+        )
+    }
 
     fun previewSize(mode: VendorVideoMode): Pair<Int, Int> = mode.width to mode.height
 
@@ -135,6 +179,7 @@ class VendorVideoSession(
     private fun startIdlePreview(isRetry: Boolean = false) {
         val camera = camera ?: return
         val surface = previewSurface ?: return
+        lastTelemetry = null
         if (!isRetry) idleRetries = 0
         val token = ++generation
         vendorSession?.let { runCatching { it.close() } }
@@ -157,7 +202,7 @@ class VendorVideoSession(
                         }
                         idleSession = session
                         try {
-                            session.setRepeatingRequest(request.build(), null, mainHandler)
+                            session.setRepeatingRequest(request.build(), captureCallback, mainHandler)
                             onReady()
                         } catch (error: Throwable) {
                             onError("Preview session failed: ${error.message}")
@@ -204,6 +249,7 @@ class VendorVideoSession(
         this.encoderSurface = encoderSurface
         this.lens = lens
         this.mode = mode
+        lastTelemetry = null
         val token = ++generation
         idleSession?.let { runCatching { it.stopRepeating(); it.close() } }
         idleSession = null
@@ -250,7 +296,7 @@ class VendorVideoSession(
                         vendorSession = session
                         try {
                             val request = buildVendorRequest(camera, session, family, mode, lens)
-                            session.setRepeatingRequest(request, null, mainHandler)
+                            session.setRepeatingRequest(request, captureCallback, mainHandler)
                             recording = true
                             // The vendor gate stays held until stopVendorSession/close (profile gate.hold == closed).
                             onState("recording")
