@@ -342,6 +342,7 @@ void NativeAvRecorder::drainVideo() noexcept {
                             snappedPtsUs = lastSnappedVideoPtsUs_ + frameDurUs;
                     }
                     writeSample(Track::Video, data, capacity, info, snappedPtsUs);
+                    videoStarted_.store(true);
                     const auto frameType = frameTypes_.classify(data + info.offset, static_cast<size_t>(info.size));
                     std::lock_guard<std::mutex> lock(statsMutex_);
                     if (frameType != HevcFrameTypeParser::Type::Unknown) {
@@ -434,6 +435,9 @@ void NativeAvRecorder::drainAudio(bool untilEos) {
 
 void NativeAvRecorder::onAudioBlock(const AudioInput::Block& block) {
     if (!audioRunning_.load()) return;
+    // With an external camera Surface the microphone starts before the first video frame arrives; drop those
+    // leading audio blocks so audio never precedes video in the mux timeline.
+    if (settings_.externalInput && !videoStarted_.load()) return;
     try {
         const int inputChannels = audioInput_->channels();
         const int channels = actualAudioChannels_;

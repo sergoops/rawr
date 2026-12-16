@@ -48,6 +48,7 @@ class VendorVideoSession(
     private var previewSurface: Surface? = null
     private var encoderSurface: Surface? = null
     private var snapshotReader: ImageReader? = null
+    @Volatile private var vendorClosedLatch: java.util.concurrent.CountDownLatch? = null
     private var renderView: Surface? = null
     private var lens: VendorVideoLens? = null
     private var mode: VendorVideoMode? = null
@@ -240,6 +241,8 @@ class VendorVideoSession(
                     snapshotReader = reader
                     outputs += outputConfiguration(reader.surface, lens)
                 }
+                val closedLatch = java.util.concurrent.CountDownLatch(1)
+                vendorClosedLatch = closedLatch
                 val sessionCallback = object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
                         if (closed || token != generation) {
@@ -264,8 +267,14 @@ class VendorVideoSession(
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
+                        closedLatch.countDown()
                         releaseGate()
                         if (!closed && token == generation) onError("Vendor session configuration failed")
+                    }
+
+                    override fun onClosed(session: CameraCaptureSession) {
+                        if (vendorSession === session) vendorSession = null
+                        closedLatch.countDown()
                     }
                 }
                 val configuration = SessionConfiguration(
@@ -389,9 +398,21 @@ class VendorVideoSession(
         recording = false
         val session = vendorSession
         vendorSession = null
+        val latch = vendorClosedLatch
+        vendorClosedLatch = null
         runCatching { session?.stopRepeating() }
         val stoppedAt = android.os.SystemClock.elapsedRealtime()
         runCatching { session?.close() }
+        // Wait for the camera service to finish the session so no camera frame is still in flight when the
+        // caller stops the native recorder. Never wait on the main thread (binder close can take seconds).
+        var waitMs = 0L
+        if (session != null && latch != null && Looper.myLooper() != Looper.getMainLooper()) {
+            val waitStart = android.os.SystemClock.elapsedRealtime()
+            val closed = runCatching { latch.await(1500L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                .getOrDefault(false)
+            waitMs = android.os.SystemClock.elapsedRealtime() - waitStart
+            if (!closed) Log.w(TAG, "VENDOR_VIDEO_SESSION_CLOSE_TIMEOUT waitMs=$waitMs")
+        }
         val closedAt = android.os.SystemClock.elapsedRealtime()
         snapshotReader?.let { runCatching { it.close() } }
         snapshotReader = null
@@ -400,8 +421,8 @@ class VendorVideoSession(
         encoderSurface = null
         Log.i(
             TAG,
-            "VENDOR_VIDEO_SESSION_STOP stopMs=${stoppedAt - startedAt} closeMs=${closedAt - stoppedAt} " +
-                "gateMs=${gateAt - closedAt} totalMs=${android.os.SystemClock.elapsedRealtime() - startedAt}"
+            "VENDOR_VIDEO_SESSION_STOP stopMs=${stoppedAt - startedAt} closeMs=${closedAt - stoppedAt - waitMs} " +
+                "waitMs=$waitMs gateMs=${gateAt - closedAt} totalMs=${android.os.SystemClock.elapsedRealtime() - startedAt}"
         )
     }
 
@@ -413,6 +434,7 @@ class VendorVideoSession(
         idleSession = null
         vendorSession?.let { runCatching { it.stopRepeating(); it.close() } }
         vendorSession = null
+        vendorClosedLatch = null
         snapshotReader?.let { runCatching { it.close() } }
         snapshotReader = null
         releaseGate()

@@ -18,6 +18,7 @@ import com.rawr.camera.model.RenderProfileQuickState
 import com.rawr.camera.model.monitorProjection
 import com.rawr.camera.ui.controls.VideoControlState
 import com.rawr.camera.ui.viewfinder.ExposureMonitor
+import com.rawr.camera.vendorvideo.VendorVideoUiState
 
 @Composable
 fun CaptureScreen(
@@ -41,7 +42,9 @@ fun CaptureScreen(
     onQuickEvent: (CaptureQuickEvent) -> Unit = {},
     videoControls: VideoControlState = VideoControlState(),
     onToggleVideoRecording: () -> Unit = {},
-    onOpenVendorVideo: () -> Unit = {}
+    vendorActive: Boolean = false,
+    vendorState: VendorVideoUiState = VendorVideoUiState(),
+    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks()
 ) {
     val haptics = rememberCaptureHaptics()
     val accent = Color(quick.arrangement.glow.argb)
@@ -76,7 +79,9 @@ fun CaptureScreen(
                 onQuickEvent = onQuickEvent,
                 videoControls = videoControls,
                 onToggleVideoRecording = onToggleVideoRecording,
-                onOpenVendorVideo = onOpenVendorVideo,
+                vendorActive = vendorActive,
+                vendorState = vendorState,
+                vendorCallbacks = vendorCallbacks,
                 modifier =
                     Modifier
                         .fillMaxSize()

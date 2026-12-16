@@ -24,9 +24,11 @@ import com.rawr.camera.storage.VideoOutputStore
 import com.rawr.camera.video.NativeAvEngine
 import com.rawr.camera.video.VideoAudioInput
 import com.rawr.camera.video.VideoTimestampPolicy
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -73,6 +75,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     private val gate = VendorCameraGate(context)
     private val outputStore = VideoOutputStore(context)
     private val engine = NativeAvEngine()
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(VendorVideoUiState(profileAvailable = profile != null))
     val state: StateFlow<VendorVideoUiState> = _state.asStateFlow()
@@ -183,8 +186,8 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     /**
-     * Called from Activity.onStop: stop and finalize any active recording synchronously, release the camera
-     * and the vendor gate, and leave no pending MediaStore item or half-stopped session behind.
+     * Called from Activity.onStop: stop any active recording, release the camera and the vendor gate, and leave no
+     * pending MediaStore item behind. Camera teardown and MP4 finalization run on an IO scope so onStop does not ANR.
      */
     fun onHostStop() {
         val pendingRecorder = synchronized(startLock) {
@@ -204,21 +207,16 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         starting = false
         stopping = false
         pendingStart = null
-        runCatching { activeSession?.stopVendorSession() }
-        if (activeRecorder != null) {
-            runBlocking(Dispatchers.IO) {
-                runCatching { finishRecorder(activeRecorder, publish = true) }
-            }
-        }
-        if (pendingRecorder != null) {
-            runBlocking(Dispatchers.IO) {
-                runCatching { finishRecorder(pendingRecorder, publish = false) }
-            }
-        }
-        runCatching { activeSession?.close() }
-        previewSurface?.let { runCatching { it.release() } }
+        val surface = previewSurface
         previewSurface = null
         _state.value = _state.value.copy(recording = false, busy = false, status = "", elapsedMs = 0L)
+        cleanupScope.launch {
+            runCatching { activeSession?.stopVendorSession() }
+            if (activeRecorder != null) runCatching { finishRecorder(activeRecorder, publish = true) }
+            if (pendingRecorder != null) runCatching { finishRecorder(pendingRecorder, publish = false) }
+            runCatching { activeSession?.close() }
+            surface?.let { runCatching { it.release() } }
+        }
     }
 
     fun updateDisplayRotation(degrees: Int) {
@@ -539,7 +537,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
                 audio.deviceId(context), audio.gainDb.toFloat(), audio.lowCutHz, 0, 8,
                 VideoTimestampPolicy.REALTIME.nativeId, Build.MANUFACTURER.orEmpty(), Build.MODEL.orEmpty(),
                 "RAWR ${BuildConfig.VERSION_NAME}", "Vendor Video", "Rec.709 / sRGB", "BT.709", false,
-                index.path, null, captureTime
+                index.path, null, captureTime, true
             )
             check(handle != 0L) { "Native recorder did not start" }
             val encoderSurface = engine.nativeSurface(handle)
@@ -628,16 +626,17 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val result = withContext(NonCancellable + Dispatchers.IO) {
                 val startedAt = SystemClock.elapsedRealtime()
-                // Stop the encoder first so the clip ends at the button press; camera session teardown may block.
+                // Close the camera session first and wait for onClosed so queued camera frames reach the encoder
+                // before the native recorder stops.
+                runCatching { activeSession?.stopVendorSession() }
+                val sessionAt = SystemClock.elapsedRealtime()
                 val finished = if (rec != null) finishRecorder(rec, publish = true) else Result.success(Unit)
                 val finishedAt = SystemClock.elapsedRealtime()
-                runCatching { activeSession?.stopVendorSession() }
-                val stoppedAt = SystemClock.elapsedRealtime()
                 runCatching { activeSession?.close() }
                 Log.i(
                     "RawrVendorVideo",
-                    "VENDOR_VIDEO_STOP finishMs=${finishedAt - startedAt} sessionMs=${stoppedAt - finishedAt} " +
-                        "closeMs=${SystemClock.elapsedRealtime() - stoppedAt}"
+                    "VENDOR_VIDEO_STOP sessionMs=${sessionAt - startedAt} finishMs=${finishedAt - sessionAt} " +
+                        "closeMs=${SystemClock.elapsedRealtime() - finishedAt}"
                 )
                 finished
             }
@@ -672,8 +671,8 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         _state.value = _state.value.copy(recording = false, busy = true, status = "Stopping")
         viewModelScope.launch {
             withContext(NonCancellable + Dispatchers.IO) {
-                if (rec != null) runCatching { finishRecorder(rec, publish = false) }
                 runCatching { activeSession?.stopVendorSession() }
+                if (rec != null) runCatching { finishRecorder(rec, publish = false) }
                 runCatching { activeSession?.close() }
             }
             stopping = false

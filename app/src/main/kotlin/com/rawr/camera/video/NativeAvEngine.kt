@@ -17,7 +17,7 @@ internal class NativeAvEngine {
                              bitDepth: Int, timestampPolicy: Int, deviceMake: String,
                              deviceModel: String, software: String, renderProfile: String,
                              gamut: String, transfer: String, log: Boolean, indexPath: String, gps: CaptureGps?,
-                             captureTime: CaptureTime): Long
+                             captureTime: CaptureTime, externalInput: Boolean): Long
     /** Finishes an interrupted recording from its sample index; closes [fd]. Throws on failure. */
     external fun nativeRecover(fd: Int, indexPath: String, deviceMake: String, deviceModel: String,
                                software: String, renderProfile: String, gamut: String, transfer: String,

@@ -53,7 +53,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_video_NativeAvEngine_nat
     jint rotationDegrees, jint bitrateMode, jint maxBFrames, jint audioChannels, jint audioBitrate, jint audioPreset,
     jint audioDeviceId, jfloat audioGainDb, jint audioLowCutHz, jint audioPcmBits, jint bitDepth,
     jint timestampPolicy, jstring deviceMake, jstring deviceModel, jstring software, jstring renderProfile, jstring gamut, jstring transfer, jboolean log, jstring indexPath, jobject gps,
-    jobject captureTime) {
+    jobject captureTime, jboolean externalInput) {
     bool ownsFd = false;
     try {
         NativeAvRecorder::Settings settings{};
@@ -82,6 +82,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_rawr_camera_video_NativeAvEngine_nat
         settings.log = log;
         settings.indexPath = javaString(env, indexPath);
         settings.captureTime = readCaptureTime(env, captureTime);
+        settings.externalInput = externalInput == JNI_TRUE;
         if (gps) {
             const auto location = rawrcam::jni::readCaptureGps(env, gps);
             if (!location) throw std::runtime_error("movie location transport failed");

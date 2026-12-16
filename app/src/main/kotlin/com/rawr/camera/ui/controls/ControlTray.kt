@@ -34,7 +34,9 @@ import com.rawr.camera.ui.CaptureTestTags
 import com.rawr.camera.ui.CaptureText
 import com.rawr.camera.ui.LabelColor
 import com.rawr.camera.ui.TileColor
+import com.rawr.camera.ui.VendorVideoCallbacks
 import com.rawr.camera.vendorvideo.VendorVideoCatalog
+import com.rawr.camera.vendorvideo.VendorVideoUiState
 
 internal val CameraRowHeight = 40.dp
 internal val ClusterSlotHeight = 40.dp
@@ -42,13 +44,13 @@ private val ClusterRowGap = 6.dp
 private val ClusterHeight = ClusterSlotHeight * 2 + ClusterRowGap
 /** Room above and below the buttons so the cluster's corners frame the labels instead of running along them. */
 private val ClusterBleed = 3.dp
-private val ClusterBoxHeight = ClusterHeight + ClusterBleed * 2
-private val FooterHeight = 48.dp
+internal val ClusterBoxHeight = ClusterHeight + ClusterBleed * 2
+internal val FooterHeight = 48.dp
 internal val SideColumnWidth = 54.dp
 internal val ShutterDiameter = 72.dp
 internal val ShutterTouchSize = 80.dp
-private val ModeButtonWidth = 48.dp
-private val ModeButtonGap = 10.dp
+internal val ModeButtonWidth = 48.dp
+internal val ModeButtonGap = 10.dp
 /** The shutter cluster hugs the shutter: a fixed slot per side and a centre just wider than the shutter's touch area. */
 private val ClusterSlotWidth = 60.dp
 /** The empty margin between a slot column's edge and its label, which is narrower than the column. */
@@ -178,8 +180,10 @@ internal fun ControlTray(
     onOpenLensSettings: (String) -> Unit,
     videoControls: VideoControlState,
     onToggleVideoRecording: () -> Unit,
+    vendorActive: Boolean = false,
+    vendorState: VendorVideoUiState = VendorVideoUiState(),
+    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks(),
     selectedRulers: RulerPanel,
-    onOpenVendorVideo: () -> Unit = {},
     lensPickerOpen: Boolean,
     lensGroups: List<PhysicalLensGroup>,
     preferredLensVariants: Map<String, String>,
@@ -191,6 +195,19 @@ internal fun ControlTray(
     drag: TrayDrag,
     modifier: Modifier
 ) {
+    if (vendorActive) {
+        VendorControlTray(
+            state = context.state,
+            dispatch = context.dispatch,
+            vendor = vendorState,
+            callbacks = vendorCallbacks,
+            latestImageUri = latestImageUri,
+            onOpenLatestImage = onOpenLatestImage,
+            onOpenRenderer = onOpenRenderer,
+            modifier = modifier
+        )
+        return
+    }
     val state = context.state
     val dispatch = context.dispatch
     val overlay = context.overPreview
@@ -385,49 +402,18 @@ internal fun ControlTray(
                     )
                 }
             }
-            Row(
-                Modifier.align(Alignment.Center).testTag(CaptureTestTags.MODE_SELECTOR),
-                horizontalArrangement = Arrangement.spacedBy(ModeButtonGap)
-            ) {
-                CaptureMode.entries.forEach { mode ->
-                    val active = state.captureMode == mode
-                    CaptureButton(
-                        tag = CaptureTestTags.captureMode(mode.name),
-                        description = "${mode.name} mode",
-                        active = active,
-                        role = Role.Tab,
-                        enabled = !videoLocked,
-                        modifier = Modifier.widthIn(min = ModeButtonWidth).fillMaxHeight(),
-                        onClick = { if (!active) dispatch(SetCaptureMode(mode)) }
-                    ) {
-                        CaptureText(
-                            mode.name, if (active) LabelColor else context.mutedLabel, Orientation.Portrait,
-                            overPreview = overlay
-                        )
-                        if (active) {
-                            Box(
-                                Modifier.align(Alignment.Center).offset(y = 10.dp)
-                                    .size(width = 6.dp, height = 1.dp).background(CaptureColors.Accent)
-                            )
-                        }
-                    }
-                }
-                if (VendorVideoCatalog.available()) {
-                    CaptureButton(
-                        tag = "vendor_video_mode_button",
-                        description = "Vendor Video mode",
-                        active = false,
-                        role = Role.Tab,
-                        enabled = !videoLocked,
-                        modifier = Modifier.widthIn(min = ModeButtonWidth).fillMaxHeight(),
-                        onClick = onOpenVendorVideo
-                    ) {
-                        CaptureText(
-                            "Vendor", context.mutedLabel, Orientation.Portrait,
-                            overPreview = overlay
-                        )
-                    }
-                }
+            Box(Modifier.align(Alignment.Center)) {
+                ModeSelectorRow(
+                    activeMode = state.captureMode,
+                    vendorActive = false,
+                    vendorAvailable = VendorVideoCatalog.available(),
+                    locked = videoLocked,
+                    overlay = overlay,
+                    mutedLabel = context.mutedLabel,
+                    onSelectMode = { dispatch(SetCaptureMode(it)) },
+                    onEnterVendor = vendorCallbacks.onEnterMode,
+                    onExitVendor = {}
+                )
             }
             // ^ opens the bottom drawer (the swipe-up), v the top drawer (the pull-down); a drawer with no
             // pages has no chevron.

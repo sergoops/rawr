@@ -16,6 +16,7 @@ import com.rawr.camera.model.FilmSimQuickState
 import com.rawr.camera.model.RenderProfileQuickState
 import com.rawr.camera.model.controlProjection
 import com.rawr.camera.model.monitorProjection
+import com.rawr.camera.vendorvideo.VendorVideoUiState
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.rawr.camera.ui.controls.VideoControlState
@@ -41,7 +42,9 @@ fun CaptureRoute(
     onQuickEvent: (CaptureQuickEvent) -> Unit = {},
     videoControls: VideoControlState = VideoControlState(),
     onToggleVideoRecording: () -> Unit,
-    onOpenVendorVideo: () -> Unit = {}
+    vendorActive: Boolean = false,
+    vendorState: VendorVideoUiState = VendorVideoUiState(),
+    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks()
 ) {
     val controlFlow = androidx.compose.runtime.remember(controller) {
         controller.state.map { it.controlProjection().withoutLiveReadouts() }.distinctUntilChanged()
@@ -102,6 +105,13 @@ fun CaptureRoute(
             }
         )
     }
+    val vendorPreview = CapturePreview(
+        nativeContent = true,
+        deviceRotationDegrees = vendorState.previewRotationDegrees,
+        content = { VendorVideoPreview(vendorState, vendorCallbacks, it) },
+        faceOverlay = {},
+        onScopePresentation = {}
+    )
     DeviceOrientationEffect(
         onOrientationChanged = { orientation -> controller.dispatch(SetOrientation(orientation)) },
         onDeviceRotationChanged = {
@@ -113,7 +123,7 @@ fun CaptureRoute(
     CaptureScreen(
         state = state,
         dispatch = controller::dispatch,
-        preview = preview,
+        preview = if (vendorActive) vendorPreview else preview,
         monitor = monitor,
         renderProfiles = renderProfiles,
         onSelectRenderProfile = onSelectRenderProfile,
@@ -130,7 +140,9 @@ fun CaptureRoute(
         onQuickEvent = onQuickEvent,
         videoControls = videoControls,
         onToggleVideoRecording = onToggleVideoRecording,
-        onOpenVendorVideo = onOpenVendorVideo
+        vendorActive = vendorActive,
+        vendorState = vendorState,
+        vendorCallbacks = vendorCallbacks
     )
     }
 }

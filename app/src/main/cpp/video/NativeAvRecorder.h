@@ -64,6 +64,8 @@ public:
         std::optional<MovMuxer::CaptureTime> captureTime;
         bool log = false;
         TimestampPolicy timestampPolicy = TimestampPolicy::PreserveRealtime;
+        // External input Surface (vendor camera): audio waits for the first encoded video sample.
+        bool externalInput = false;
     };
 
     NativeAvRecorder(int outputFd, Settings settings);
@@ -111,6 +113,7 @@ private:
     std::thread videoThread_;
     std::atomic<bool> audioRunning_{false};
     std::atomic<bool> stopRequested_{false};
+    std::atomic<bool> videoStarted_{false};
     bool started_ = false;
     mutable std::mutex muxerMutex_;
     mutable std::mutex statsMutex_;
