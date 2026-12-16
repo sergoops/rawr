@@ -34,6 +34,7 @@ import com.rawr.camera.ui.CaptureTestTags
 import com.rawr.camera.ui.CaptureText
 import com.rawr.camera.ui.LabelColor
 import com.rawr.camera.ui.TileColor
+import com.rawr.camera.vendorvideo.VendorVideoCatalog
 
 internal val CameraRowHeight = 40.dp
 internal val ClusterSlotHeight = 40.dp
@@ -178,6 +179,7 @@ internal fun ControlTray(
     videoControls: VideoControlState,
     onToggleVideoRecording: () -> Unit,
     selectedRulers: RulerPanel,
+    onOpenVendorVideo: () -> Unit = {},
     lensPickerOpen: Boolean,
     lensGroups: List<PhysicalLensGroup>,
     preferredLensVariants: Map<String, String>,
@@ -408,6 +410,22 @@ internal fun ControlTray(
                                     .size(width = 6.dp, height = 1.dp).background(CaptureColors.Accent)
                             )
                         }
+                    }
+                }
+                if (VendorVideoCatalog.available()) {
+                    CaptureButton(
+                        tag = "vendor_video_mode_button",
+                        description = "Vendor Video mode",
+                        active = false,
+                        role = Role.Tab,
+                        enabled = !videoLocked,
+                        modifier = Modifier.widthIn(min = ModeButtonWidth).fillMaxHeight(),
+                        onClick = onOpenVendorVideo
+                    ) {
+                        CaptureText(
+                            "Vendor", context.mutedLabel, Orientation.Portrait,
+                            overPreview = overlay
+                        )
                     }
                 }
             }

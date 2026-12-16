@@ -389,6 +389,8 @@ function(rawrcam_module name)
 endfunction()
 include(cmake/CameraProfiles.cmake)
 rawr_embed_camera_profiles(${GEN}/camera/BuiltInCameraProfiles.inc)
+include(cmake/VendorVideoProfiles.cmake)
+rawr_embed_vendor_video_profiles(${GEN}/vendor_video/BuiltInVendorVideoProfiles.inc)
 include(cmake/BuiltInLuts.cmake)
 rawr_embed_builtin_lut(${CMAKE_CURRENT_SOURCE_DIR}/tonemap/luts/rawr_ntrl.cube ${GEN}/tonemap/BuiltInRawrNtrlLut.inc)
 include(cmake/NativeModules.cmake)
@@ -408,6 +410,8 @@ add_library(rawrcam_native SHARED
   jni/AudioInputJni.cpp
   jni/NativeAvRecorderJni.cpp
   jni/JavaBackendSpikeJni.cpp
+  jni/VendorVideoJni.cpp
+  vendor_video/VendorVideoProfileJson.cpp
 )
 target_link_libraries(rawrcam_native PRIVATE rawrcam_backend_options rawrcam_dng_convert rawrcam_camera rawrcam_capture rawrcam_color rawrcam_develop rawrcam_diagnostics_logging rawrcam_encoding rawrcam_monitoring rawrcam_renderer rawrcam_session rawrcam_tonemap rawrcam_video rawrcam_vulkan)
 add_dependencies(rawrcam_native rawrcam_shader_headers)

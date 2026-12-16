@@ -68,6 +68,10 @@
             android:foregroundServiceType="dataSync" />
         <activity android:name=".settings.SettingsActivity" android:exported="false" android:label="@string/settings_title" android:windowSoftInputMode="adjustResize" />
         <activity
+            android:name=".vendorvideo.VendorVideoActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+        <activity
             android:name=".MainActivity"
             android:screenOrientation="portrait"
             android:exported="true"

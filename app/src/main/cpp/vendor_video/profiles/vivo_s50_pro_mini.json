@@ -1,0 +1,98 @@
+{
+  "schema": 1,
+  "id": "vivo_s50_pro_mini",
+  "name": "Vivo Vendor Video",
+  "match": {
+    "models": ["V2527A"],
+    "verifiedModels": ["V2527A"],
+    "propertyPrefixes": { "ro.vivo.product.model": "PD2527" }
+  },
+  "gate": { "name": "vivoFullSize", "hold": "closed" },
+  "defaultLens": "main",
+  "lenses": [
+    {
+      "id": "main",
+      "label": "1x",
+      "order": 10,
+      "camera": { "id": "2", "physical": "" },
+      "mirror": false,
+      "defaultMode": "1080p60",
+      "families": [
+        {
+          "id": "regular30",
+          "session": { "class": "regular", "template": "record" },
+          "streams": {
+            "preview": { "kind": "surfaceTexture" },
+            "encoder": { "kind": "encoderSurface" }
+          },
+          "aeFpsRange": "exactOr30Floor",
+          "public": { "videoStabilization": "on", "opticalStabilization": "off" },
+          "requestKeys": [
+            { "tag": "com.vivo.current_ui_module", "type": "int32", "values": [3] },
+            { "tag": "vivo.control.eis.config.enable", "type": "int32", "values": [14] },
+            { "tag": "vivo.control.EISsolution", "type": "int32", "values": [2] },
+            { "tag": "vivo.control.uiSwitch_state", "type": "int32", "values": [0] },
+            { "tag": "vivo.control.session.uiSwitch_state", "type": "int32", "values": [0] },
+            { "tag": "vivo.control.session.seamlesscontrol", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.lotAlgo.enable", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.twoPassNRSupport", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.distortion_correction", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.videoEvent", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.isNativeMode", "type": "int32", "values": [0] },
+            { "tag": "vivo.control.streamsUsage", "type": "int32Array", "values": [3, 1, 0, 0] },
+            { "tag": "vivo.control.currentModeEx", "type": "int64", "values": [16384] },
+            { "tag": "vivo.control.videoMode", "type": "int32", "values": [1080] },
+            { "tag": "vivo.control.videoFrameRate", "type": "int32", "values": [30] }
+          ]
+        },
+        {
+          "id": "regular60",
+          "session": { "class": "regular", "template": "record" },
+          "streams": {
+            "preview": { "kind": "surfaceTexture" },
+            "encoder": { "kind": "encoderSurface" }
+          },
+          "aeFpsRange": "exactOr30Floor",
+          "public": { "videoStabilization": "on", "opticalStabilization": "off" },
+          "requestKeys": [
+            { "tag": "com.vivo.current_ui_module", "type": "int32", "values": [3] },
+            { "tag": "vivo.control.EISsolution", "type": "int32", "values": [2] },
+            { "tag": "vivo.control.uiSwitch_state", "type": "int32", "values": [16] },
+            { "tag": "vivo.control.session.uiSwitch_state", "type": "int32", "values": [16] },
+            { "tag": "vivo.control.seamlesscontrol", "type": "int32", "values": [2] },
+            { "tag": "vivo.control.session.seamlesscontrol", "type": "int32", "values": [2] },
+            { "tag": "vivo.control.videoCaptureEnable", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.lotAlgo.enable", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.twoPassNRSupport", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.distortion_correction", "type": "int32", "values": [1] },
+            { "tag": "vivo.control.videoMode", "type": "int32", "values": [1080] },
+            { "tag": "vivo.control.videoFrameRate", "type": "int32", "values": [60] }
+          ]
+        }
+      ],
+      "modes": [
+        {
+          "id": "1080p30", "family": "regular30", "uiOrder": 10,
+          "width": 1920, "height": 1080, "fps": 30,
+          "flashMode": "off",
+          "encoder": {
+            "mime": "video/hevc", "profile": "main", "bitDepth": 8,
+            "bitrateMbps": 30, "bitrateRangeMbps": [10, 60],
+            "cbr": true, "maxBFrames": 0
+          }
+        },
+        {
+          "id": "1080p60", "family": "regular60", "uiOrder": 20,
+          "width": 1920, "height": 1080, "fps": 60,
+          "fallbackMode": "1080p30",
+          "flashMode": "off",
+          "encoder": {
+            "mime": "video/hevc", "profile": "main", "bitDepth": 8,
+            "bitrateMbps": 45, "bitrateRangeMbps": [15, 90],
+            "cbr": true, "maxBFrames": 0
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -40,7 +40,8 @@ fun CaptureScreen(
     quick: ViewfinderQuickState = ViewfinderQuickState(),
     onQuickEvent: (CaptureQuickEvent) -> Unit = {},
     videoControls: VideoControlState = VideoControlState(),
-    onToggleVideoRecording: () -> Unit = {}
+    onToggleVideoRecording: () -> Unit = {},
+    onOpenVendorVideo: () -> Unit = {}
 ) {
     val haptics = rememberCaptureHaptics()
     val accent = Color(quick.arrangement.glow.argb)
@@ -75,6 +76,7 @@ fun CaptureScreen(
                 onQuickEvent = onQuickEvent,
                 videoControls = videoControls,
                 onToggleVideoRecording = onToggleVideoRecording,
+                onOpenVendorVideo = onOpenVendorVideo,
                 modifier =
                     Modifier
                         .fillMaxSize()

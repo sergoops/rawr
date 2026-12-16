@@ -112,7 +112,8 @@ internal fun PhysicalCaptureLayout(
     quick: ViewfinderQuickState = ViewfinderQuickState(),
     onQuickEvent: (CaptureQuickEvent) -> Unit = {},
     videoControls: VideoControlState = VideoControlState(),
-    onToggleVideoRecording: () -> Unit = {}
+    onToggleVideoRecording: () -> Unit = {},
+    onOpenVendorVideo: () -> Unit = {}
 ) {
     val isVideo = state.captureMode == CaptureMode.Video
     // Recording, or starting/stopping it, locks whatever would bounce the session.
@@ -413,6 +414,7 @@ internal fun PhysicalCaptureLayout(
                             onOpenLensSettings = onOpenLensSettings,
                             videoControls = videoControls,
                             onToggleVideoRecording = onToggleVideoRecording,
+                            onOpenVendorVideo = onOpenVendorVideo,
                             selectedRulers = rulers,
                             lensPickerOpen = lensPickerOpen,
                             lensGroups = lensGroups,

@@ -24,6 +24,7 @@ import com.rawr.camera.settings.SettingsActivity
 import com.rawr.camera.ui.CaptureRoute
 import com.rawr.camera.ui.CaptureTheme
 import com.rawr.camera.ui.controls.VideoControlState
+import com.rawr.camera.vendorvideo.VendorVideoActivity
 import com.rawr.camera.video.AvSyncProbe
 import com.rawr.camera.video.P010WriterProbe
 import com.rawr.camera.video.VideoCapabilityProbe
@@ -226,6 +227,7 @@ class MainActivity : ComponentActivity() {
                     latestImageUri = latestGalleryImage,
                     onOpenLatestImage = { latestGalleryImage?.let(::openGalleryImage) },
                     onOpenRenderer = { startActivity(Intent(this@MainActivity, com.rawr.camera.renderer.RendererActivity::class.java)) },
+                    onOpenVendorVideo = { startActivity(Intent(this@MainActivity, VendorVideoActivity::class.java)) },
                     filmQuick = filmSimQuick,
                     onFilmEvent = captureViewModel::onFilmEvent,
                     quick = viewfinderQuick,

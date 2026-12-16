@@ -40,7 +40,8 @@ fun CaptureRoute(
     quick: ViewfinderQuickState = ViewfinderQuickState(),
     onQuickEvent: (CaptureQuickEvent) -> Unit = {},
     videoControls: VideoControlState = VideoControlState(),
-    onToggleVideoRecording: () -> Unit
+    onToggleVideoRecording: () -> Unit,
+    onOpenVendorVideo: () -> Unit = {}
 ) {
     val controlFlow = androidx.compose.runtime.remember(controller) {
         controller.state.map { it.controlProjection().withoutLiveReadouts() }.distinctUntilChanged()
@@ -128,7 +129,8 @@ fun CaptureRoute(
         quick = quick,
         onQuickEvent = onQuickEvent,
         videoControls = videoControls,
-        onToggleVideoRecording = onToggleVideoRecording
+        onToggleVideoRecording = onToggleVideoRecording,
+        onOpenVendorVideo = onOpenVendorVideo
     )
     }
 }
