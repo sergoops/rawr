@@ -22,7 +22,6 @@ data class VendorVideoEncoder(
 
 data class VendorVideoMode(
     val id: String,
-    val familyId: String,
     val uiOrder: Int,
     val width: Int,
     val height: Int,
@@ -30,23 +29,16 @@ data class VendorVideoMode(
     val fallbackMode: String?,
     val flashMode: String,
     val encoder: VendorVideoEncoder,
-    val sessionKeys: List<VendorVideoKey>,
-    val requestKeys: List<VendorVideoKey>
-) {
-    val label: String get() = if (width >= 3840) "${width / 2}x${height / 2}/${fps}" else "${height}p$fps"
-}
-
-data class VendorVideoFamily(
-    val id: String,
-    val sessionClass: String,
-    val template: String,
     val snapshotBuffers: Int?,
     val aeFpsRange: String,
     val videoStabilization: String,
     val opticalStabilization: String,
     val sessionKeys: List<VendorVideoKey>,
     val requestKeys: List<VendorVideoKey>
-)
+) {
+    val label: String
+        get() = if (width >= 3840 && height >= 2160) "4K $fps" else "${height}p $fps"
+}
 
 data class VendorVideoLens(
     val id: String,
@@ -55,8 +47,7 @@ data class VendorVideoLens(
     val cameraId: String,
     val physicalId: String,
     val mirror: Boolean,
-    val defaultModeId: String,
-    val families: Map<String, VendorVideoFamily>,
+    val defaultModeId: String?,
     val modes: List<VendorVideoMode>
 ) {
     val sortedModes: List<VendorVideoMode> get() = modes.sortedBy { it.uiOrder }
@@ -82,14 +73,24 @@ data class VendorVideoProfile(
     val defaultLensId: String,
     val lenses: List<VendorVideoLens>
 ) {
-    val sortedLenses: List<VendorVideoLens> get() = lenses.sortedBy { it.order }
-    fun lens(id: String): VendorVideoLens? = lenses.firstOrNull { it.id == id }
+    val sortedLenses: List<VendorVideoLens>
+        get() = lenses.filter { it.modes.isNotEmpty() }.sortedBy { it.order }
+    fun lens(id: String): VendorVideoLens? = sortedLenses.firstOrNull { it.id == id }
     fun defaultMode(lens: VendorVideoLens): VendorVideoMode? =
-        lens.modes.firstOrNull { it.id == lens.defaultModeId } ?: lens.sortedModes.firstOrNull()
+        lens.defaultModeId?.let { id -> lens.modes.firstOrNull { it.id == id } } ?: lens.sortedModes.firstOrNull()
 }
 
 /** Kotlin view of the native-validated vendor video profile selected for this device. */
 object VendorVideoCatalog {
+    private data class FixedMode(val id: String, val uiOrder: Int, val width: Int, val height: Int, val fps: Int)
+
+    private val fixedModes = listOf(
+        FixedMode("1080p30", 10, 1920, 1080, 30),
+        FixedMode("1080p60", 20, 1920, 1080, 60),
+        FixedMode("4k30", 30, 3840, 2160, 30),
+        FixedMode("4k60", 40, 3840, 2160, 60)
+    ).associateBy { it.id }
+
     @Volatile private var cached: VendorVideoProfile? = null
     @Volatile private var loaded = false
 
@@ -100,7 +101,9 @@ object VendorVideoCatalog {
             if (!loaded) {
                 cached = runCatching {
                     val json = NativePreviewEngine().vendorVideoProfileJson()
-                    if (json.isEmpty()) null else parse(json)
+                    if (json.isEmpty()) null else parse(json).takeIf { profile ->
+                        profile.lenses.any { it.modes.isNotEmpty() }
+                    }
                 }.getOrNull()
                 loaded = true
             }
@@ -108,7 +111,10 @@ object VendorVideoCatalog {
         }
     }
 
-    fun available(): Boolean = load() != null
+    /** Vendor Video is offered only when the selected profile configures at least one fixed mode. */
+    fun available(): Boolean = load()?.let { profile ->
+        profile.lenses.any { it.modes.isNotEmpty() }
+    } == true
 
     internal fun parse(json: String): VendorVideoProfile {
         val root = JSONObject(json)
@@ -126,36 +132,20 @@ object VendorVideoCatalog {
 
     private fun parseLens(json: JSONObject): VendorVideoLens {
         val camera = json.getJSONObject("camera")
-        val familiesJson = json.getJSONArray("families")
-        val families = (0 until familiesJson.length()).map {
-            val family = familiesJson.getJSONObject(it)
-            val session = family.getJSONObject("session")
-            val streams = family.getJSONObject("streams")
-            val pub = family.optJSONObject("public")
-            VendorVideoFamily(
-                id = family.getString("id"),
-                sessionClass = session.getString("class"),
-                template = session.getString("template"),
-                snapshotBuffers = streams.optJSONObject("snapshot")?.optInt("buffers"),
-                aeFpsRange = family.getString("aeFpsRange"),
-                videoStabilization = pub?.optString("videoStabilization") ?: "default",
-                opticalStabilization = pub?.optString("opticalStabilization") ?: "default",
-                sessionKeys = parseKeys(family.optJSONArray("sessionKeys")),
-                requestKeys = parseKeys(family.optJSONArray("requestKeys"))
-            )
-        }.associateBy { it.id }
-        val modesJson = json.getJSONArray("modes")
-        val modes = (0 until modesJson.length()).map {
-            val mode = modesJson.getJSONObject(it)
+        val modesJson = json.getJSONObject("modes")
+        val modes = modesJson.keys().asSequence().map { modeId ->
+            val fixed = fixedModes[modeId] ?: error("Unknown fixed mode $modeId")
+            val mode = modesJson.getJSONObject(modeId)
+            val streams = mode.getJSONObject("streams")
+            val pub = mode.optJSONObject("public")
             val enc = mode.getJSONObject("encoder")
             val range = enc.getJSONArray("bitrateRangeMbps")
             VendorVideoMode(
-                id = mode.getString("id"),
-                familyId = mode.getString("family"),
-                uiOrder = mode.getInt("uiOrder"),
-                width = mode.getInt("width"),
-                height = mode.getInt("height"),
-                fps = mode.getInt("fps"),
+                id = fixed.id,
+                uiOrder = fixed.uiOrder,
+                width = fixed.width,
+                height = fixed.height,
+                fps = fixed.fps,
                 fallbackMode = if (mode.has("fallbackMode")) mode.getString("fallbackMode") else null,
                 flashMode = mode.getString("flashMode"),
                 encoder = VendorVideoEncoder(
@@ -167,10 +157,14 @@ object VendorVideoCatalog {
                     cbr = enc.getBoolean("cbr"),
                     maxBFrames = enc.getInt("maxBFrames")
                 ),
+                snapshotBuffers = streams.optJSONObject("snapshot")?.optInt("buffers"),
+                aeFpsRange = mode.getString("aeFpsRange"),
+                videoStabilization = pub?.optString("videoStabilization") ?: "default",
+                opticalStabilization = pub?.optString("opticalStabilization") ?: "default",
                 sessionKeys = parseKeys(mode.optJSONArray("sessionKeys")),
                 requestKeys = parseKeys(mode.optJSONArray("requestKeys"))
             )
-        }
+        }.toList()
         return VendorVideoLens(
             id = json.getString("id"),
             label = json.getString("label"),
@@ -178,8 +172,7 @@ object VendorVideoCatalog {
             cameraId = camera.getString("id"),
             physicalId = camera.optString("physical", ""),
             mirror = json.optBoolean("mirror", false),
-            defaultModeId = json.getString("defaultMode"),
-            families = families,
+            defaultModeId = if (json.has("defaultMode")) json.getString("defaultMode") else null,
             modes = modes
         )
     }

@@ -19,7 +19,7 @@ struct SelectedVendorVideoProfile {
 /** Every embedded JSON in vendor_video/profiles, in file-name order. */
 [[nodiscard]] std::vector<std::string> builtInVendorVideoProfileSources();
 
-/** Strict validation of a vendor-video profile (schema 1). Returns false and sets error on any violation. */
+/** Strict validation of a vendor-video profile (schema 2, fixed modes). Returns false and sets error on any violation. */
 [[nodiscard]] bool validateVendorVideoProfile(const std::string& json, std::string* error = nullptr);
 
 /**

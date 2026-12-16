@@ -461,12 +461,26 @@ bool isEnum(const std::string& value, const std::vector<std::string_view>& allow
 
 struct ModeInfo {
     std::string id;
-    std::string family;
     long long width = 0;
     long long height = 0;
     long long fps = 0;
-    long long uiOrder = 0;
     std::string fallback;
+};
+
+struct FixedMode {
+    const char* id;
+    long long width;
+    long long height;
+    long long fps;
+};
+
+// The only mode keys schema 2 knows. Their resolution/fps are fixed by the key; a mode is available exactly when
+// its object is present under lens.modes.
+constexpr FixedMode kFixedModes[] = {
+    {"1080p30", 1920, 1080, 30},
+    {"1080p60", 1920, 1080, 60},
+    {"4k30", 3840, 2160, 30},
+    {"4k60", 3840, 2160, 60},
 };
 
 struct MatchInfo {
@@ -623,18 +637,19 @@ bool validateEncoder(const Json& encoder, long long bitrateMbps, long long& minR
     return true;
 }
 
-bool validateFamily(const Json& family, const std::string& path, std::string& idOut, bool& highSpeedOut,
-                    std::set<std::string>& sessionTags, std::set<std::string>& requestTags, std::string& error) {
-    if (!allowed(family, {"id", "session", "streams", "aeFpsRange", "public", "sessionKeys", "requestKeys"}, path,
-                 error))
+bool validateModeEntry(const Json& mode, const std::string& path, const FixedMode& fixed, ModeInfo& out,
+                       std::string& error) {
+    if (!allowed(mode,
+                 {"session", "streams", "aeFpsRange", "public", "sessionKeys", "requestKeys", "fallbackMode",
+                  "flashMode", "encoder"},
+                 path, error))
         return false;
-    if (!readString(family, "id", path, idOut, error)) return false;
-    if (idOut.empty()) {
-        error = path + ".id: must not be empty";
-        return false;
-    }
+    out.id = fixed.id;
+    out.width = fixed.width;
+    out.height = fixed.height;
+    out.fps = fixed.fps;
     const std::string sessionPath = path + ".session";
-    const Json* session = family.find("session");
+    const Json* session = mode.find("session");
     if (!session) {
         error = sessionPath + ": missing";
         return false;
@@ -642,17 +657,16 @@ bool validateFamily(const Json& family, const std::string& path, std::string& id
     if (!allowed(*session, {"class", "template"}, sessionPath, error)) return false;
     std::string sessionClass, templateName;
     if (!readString(*session, "class", sessionPath, sessionClass, error)) return false;
-    if (sessionClass != "regular" && sessionClass != "constrainedHighSpeed") {
+    if (sessionClass != "regular") {
         error = sessionPath + ".class: unsupported class " + sessionClass;
         return false;
     }
-    highSpeedOut = sessionClass == "constrainedHighSpeed";
     if (!readString(*session, "template", sessionPath, templateName, error)) return false;
     if (templateName != "record") {
         error = sessionPath + ".template: only record is supported";
         return false;
     }
-    const Json* streams = family.find("streams");
+    const Json* streams = mode.find("streams");
     if (!streams) {
         error = path + ".streams: missing";
         return false;
@@ -688,12 +702,12 @@ bool validateFamily(const Json& family, const std::string& path, std::string& id
         }
     }
     std::string ae;
-    if (!readString(family, "aeFpsRange", path, ae, error)) return false;
+    if (!readString(mode, "aeFpsRange", path, ae, error)) return false;
     if (ae != "exactOr30Floor" && ae != "exact") {
         error = path + ".aeFpsRange: unsupported value " + ae;
         return false;
     }
-    if (const Json* pub = family.find("public")) {
+    if (const Json* pub = mode.find("public")) {
         const std::string pubPath = path + ".public";
         if (!allowed(*pub, {"videoStabilization", "opticalStabilization"}, pubPath, error)) return false;
         for (const char* field : {"videoStabilization", "opticalStabilization"}) {
@@ -707,69 +721,35 @@ bool validateFamily(const Json& family, const std::string& path, std::string& id
             }
         }
     }
-    if (!validateKeyList(family.find("sessionKeys"), path + ".sessionKeys", false, sessionTags, error)) return false;
-    if (!validateKeyList(family.find("requestKeys"), path + ".requestKeys", false, sessionTags, error)) return false;
-    requestTags = sessionTags;
-    return true;
-}
-
-bool validateMode(const Json& mode, const std::string& path, ModeInfo& out, bool& hasFallback,
-                  const std::set<std::string>& familySessionTags, const std::set<std::string>& familyRequestTags,
-                  std::string& error) {
-    if (!allowed(mode, {"id", "family", "uiOrder", "width", "height", "fps", "fallbackMode", "flashMode", "encoder",
-                        "sessionKeys", "requestKeys"},
-                 path, error))
-        return false;
-    if (!readString(mode, "id", path, out.id, error)) return false;
-    if (out.id.empty()) {
-        error = path + ".id: must not be empty";
-        return false;
-    }
-    if (!readString(mode, "family", path, out.family, error)) return false;
-    if (!readInt(mode, "uiOrder", path, out.uiOrder, error)) return false;
-    if (!readInt(mode, "width", path, out.width, error)) return false;
-    if (!readInt(mode, "height", path, out.height, error)) return false;
-    if (!readInt(mode, "fps", path, out.fps, error)) return false;
-    if (out.width <= 0 || out.height <= 0) {
-        error = path + ": width and height must be positive";
-        return false;
-    }
-    if (out.fps <= 0 || out.fps > 480) {
-        error = path + ".fps: out of range";
-        return false;
-    }
     std::string flash;
     if (!readString(mode, "flashMode", path, flash, error)) return false;
     if (!isEnum(flash, {"off", "on", "auto"})) {
         error = path + ".flashMode: unsupported value " + flash;
         return false;
     }
-    const Json* encoder = mode.find("encoder");
-    if (!encoder) {
+    const Json* encoderConfig = mode.find("encoder");
+    if (!encoderConfig) {
         error = path + ".encoder: missing";
         return false;
     }
     long long bitrate = 0, minRange = 0, maxRange = 0;
-    if (!validateEncoder(*encoder, bitrate, minRange, maxRange, error)) return false;
-    std::set<std::string> allTags = familySessionTags;
-    allTags.insert(familyRequestTags.begin(), familyRequestTags.end());
-    if (!validateKeyList(mode.find("sessionKeys"), path + ".sessionKeys", false, allTags, error)) return false;
-    if (!validateKeyList(mode.find("requestKeys"), path + ".requestKeys", false, allTags, error)) return false;
-    hasFallback = false;
+    if (!validateEncoder(*encoderConfig, bitrate, minRange, maxRange, error)) return false;
+    std::set<std::string> tags;
+    if (!validateKeyList(mode.find("sessionKeys"), path + ".sessionKeys", false, tags, error)) return false;
+    if (!validateKeyList(mode.find("requestKeys"), path + ".requestKeys", false, tags, error)) return false;
     if (const Json* fallback = mode.find("fallbackMode")) {
         if (fallback->kind != Json::Kind::String || fallback->string.empty()) {
             error = path + ".fallbackMode: expected non-empty string";
             return false;
         }
         out.fallback = fallback->string;
-        hasFallback = true;
     }
     return true;
 }
 
 bool validateLens(const Json& lens, const std::string& path, std::string& idOut, long long& orderOut,
                   std::string& defaultModeOut, std::string& error) {
-    if (!allowed(lens, {"id", "label", "order", "camera", "mirror", "defaultMode", "families", "modes"}, path, error))
+    if (!allowed(lens, {"id", "label", "order", "camera", "mirror", "defaultMode", "modes"}, path, error))
         return false;
     if (!readString(lens, "id", path, idOut, error)) return false;
     if (idOut.empty()) {
@@ -804,66 +784,48 @@ bool validateLens(const Json& lens, const std::string& path, std::string& idOut,
     if (!readString(*camera, "physical", cameraPath, physical, error, false)) return false;
     bool mirror = false;
     if (!readBool(lens, "mirror", path, mirror, error, false)) return false;
-    if (!readString(lens, "defaultMode", path, defaultModeOut, error)) return false;
-    const Json* families = lens.find("families");
-    const Json* modes = lens.find("modes");
-    if (!families || families->kind != Json::Kind::Array || families->items.empty()) {
-        error = path + ".families: expected non-empty array";
-        return false;
-    }
-    if (!modes || modes->kind != Json::Kind::Array || modes->items.empty()) {
-        error = path + ".modes: expected non-empty array";
-        return false;
-    }
-    std::map<std::string, std::pair<bool, std::pair<std::set<std::string>, std::set<std::string>>>> familyInfo;
-    for (size_t i = 0; i < families->items.size(); ++i) {
-        const std::string familyPath = path + ".families[" + std::to_string(i) + "]";
-        std::string familyId;
-        bool highSpeed = false;
-        std::set<std::string> sessionTags, requestTags;
-        if (!validateFamily(families->items[i], familyPath, familyId, highSpeed, sessionTags, requestTags, error))
-            return false;
-        if (!familyInfo.emplace(familyId, std::make_pair(highSpeed, std::make_pair(sessionTags, requestTags)))
-                 .second) {
-            error = familyPath + ".id: duplicate family id " + familyId;
+    const bool hasDefaultMode = has(lens, "defaultMode");
+    if (hasDefaultMode) {
+        if (!readString(lens, "defaultMode", path, defaultModeOut, error)) return false;
+        if (defaultModeOut.empty()) {
+            error = path + ".defaultMode: must not be empty";
             return false;
         }
+    }
+    const Json* modes = lens.find("modes");
+    if (!modes) {
+        error = path + ".modes: missing";
+        return false;
+    }
+    if (modes->kind != Json::Kind::Object) {
+        error = path + ".modes: expected object";
+        return false;
+    }
+    if (modes->members.empty()) {
+        error = path + ".modes: expected non-empty object";
+        return false;
     }
     std::set<std::string> modeIds;
-    std::set<long long> uiOrders;
     std::vector<ModeInfo> modeInfo;
-    for (size_t i = 0; i < modes->items.size(); ++i) {
-        const std::string modePath = path + ".modes[" + std::to_string(i) + "]";
+    for (const auto& member : modes->members) {
+        const std::string modePath = path + ".modes." + member.first;
+        const FixedMode* fixed = nullptr;
+        for (const FixedMode& candidate : kFixedModes) {
+            if (member.first == candidate.id) {
+                fixed = &candidate;
+                break;
+            }
+        }
+        if (!fixed) {
+            error = path + ".modes: unknown fixed mode " + member.first;
+            return false;
+        }
         ModeInfo info;
-        bool hasFallback = false;
-        // Family must exist before mode key duplication can be checked against it.
-        std::string family;
-        const Json* familyValue = modes->items[i].find("family");
-        if (familyValue && familyValue->kind == Json::Kind::String) family = familyValue->string;
-        const auto familyIt = familyInfo.find(family);
-        static const std::set<std::string> emptySet;
-        if (familyIt == familyInfo.end()) {
-            error = modePath + ".family: unknown family " + family;
-            return false;
-        }
-        if (!validateMode(modes->items[i], modePath, info, hasFallback, familyIt->second.second.first,
-                          familyIt->second.second.second, error))
-            return false;
-        if (!modeIds.insert(info.id).second) {
-            error = modePath + ".id: duplicate mode id " + info.id;
-            return false;
-        }
-        if (!uiOrders.insert(info.uiOrder).second) {
-            error = modePath + ".uiOrder: duplicate uiOrder";
-            return false;
-        }
-        if (familyIt->second.first && (info.fps < 120 || info.width > 1920 || info.height > 1080)) {
-            error = modePath + ": constrainedHighSpeed requires fps >= 120 and at most 1920x1080";
-            return false;
-        }
+        if (!validateModeEntry(member.second, modePath, *fixed, info, error)) return false;
+        modeIds.insert(info.id);
         modeInfo.push_back(info);
     }
-    if (modeIds.find(defaultModeOut) == modeIds.end()) {
+    if (hasDefaultMode && modeIds.find(defaultModeOut) == modeIds.end()) {
         error = path + ".defaultMode: unknown mode " + defaultModeOut;
         return false;
     }
@@ -921,7 +883,7 @@ bool validateRoot(const Json& root, RootInfo* info, std::string& error) {
         return false;
     long long schema = 0;
     if (!readInt(root, "schema", "profile", schema, error)) return false;
-    if (schema != 1) {
+    if (schema != 2) {
         error = "profile.schema: unsupported schema";
         return false;
     }

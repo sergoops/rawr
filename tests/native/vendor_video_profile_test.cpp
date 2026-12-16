@@ -1,8 +1,6 @@
 #include <cassert>
 #include <iostream>
-#include <map>
 #include <string>
-#include <vector>
 
 #include "vendor_video/VendorVideoProfileJson.h"
 
@@ -21,33 +19,43 @@ std::string replaceOnce(std::string source, const std::string& from, const std::
 
 std::string baseProfile() {
     return R"({
-      "schema":1, "id":"test", "name":"Test",
+      "schema":2, "id":"test", "name":"Test",
       "match":{"models":["MODEL"],"verifiedModels":["MODEL"],"propertyPrefixes":{"ro.vendor.model":"PD1"}},
       "gate":{"name":"vivoFullSize","hold":"closed"},
       "defaultLens":"main",
       "lenses":[{
-        "id":"main","label":"1x","order":10,"camera":{"id":"2","physical":""},"mirror":false,"defaultMode":"1080p30",
-        "families":[
-          {"id":"regular30","session":{"class":"regular","template":"record"},
-           "streams":{"preview":{"kind":"surfaceTexture"},"encoder":{"kind":"encoderSurface"}},
-           "aeFpsRange":"exactOr30Floor",
-           "public":{"videoStabilization":"on","opticalStabilization":"off"},
-           "requestKeys":[{"tag":"vendor.mode","type":"int32","values":[1080]},{"tag":"vendor.streams","type":"int32Array","values":[3,1,0,0]}]},
-          {"id":"regular60","session":{"class":"regular","template":"record"},
-           "streams":{"preview":{"kind":"surfaceTexture"},"encoder":{"kind":"encoderSurface"},"snapshot":{"kind":"yuv420","buffers":3}},
-           "aeFpsRange":"exactOr30Floor",
-           "sessionKeys":[{"tag":"vendor.session","type":"int64","values":[16384]}],
-           "requestKeys":[{"tag":"vendor.fps","type":"int32","values":[60]}]}
-        ],
-        "modes":[
-          {"id":"1080p30","family":"regular30","uiOrder":10,"width":1920,"height":1080,"fps":30,"flashMode":"off",
-           "encoder":{"mime":"video/hevc","profile":"main","bitDepth":8,"bitrateMbps":30,"bitrateRangeMbps":[10,60],"cbr":true,"maxBFrames":0}},
-          {"id":"1080p60","family":"regular60","uiOrder":20,"width":1920,"height":1080,"fps":60,"fallbackMode":"1080p30","flashMode":"off",
-           "requestKeys":[{"tag":"vendor.eis","type":"int32","values":[14]}],
-           "encoder":{"mime":"video/hevc","profile":"main","bitDepth":8,"bitrateMbps":45,"bitrateRangeMbps":[15,90],"cbr":true,"maxBFrames":0}},
-          {"id":"720p30","family":"regular30","uiOrder":30,"width":1280,"height":720,"fps":30,"flashMode":"off",
-           "encoder":{"mime":"video/hevc","profile":"main","bitDepth":8,"bitrateMbps":15,"bitrateRangeMbps":[5,30],"cbr":true,"maxBFrames":0}}
-        ]
+        "id":"main","label":"1x","order":10,"camera":{"id":"2","physical":""},"mirror":false,"defaultMode":"1080p60",
+        "modes":{
+          "1080p30":{
+            "flashMode":"off",
+            "session":{"class":"regular","template":"record"},
+            "streams":{"preview":{"kind":"surfaceTexture"},"encoder":{"kind":"encoderSurface"}},
+            "aeFpsRange":"exactOr30Floor",
+            "public":{"videoStabilization":"on","opticalStabilization":"off"},
+            "requestKeys":[{"tag":"vendor.mode","type":"int32","values":[1080]},{"tag":"vendor.streams","type":"int32Array","values":[3,1,0,0]}],
+            "encoder":{"mime":"video/hevc","profile":"main","bitDepth":8,"bitrateMbps":30,"bitrateRangeMbps":[10,60],"cbr":true,"maxBFrames":0}
+          },
+          "1080p60":{
+            "fallbackMode":"1080p30",
+            "flashMode":"off",
+            "session":{"class":"regular","template":"record"},
+            "streams":{"preview":{"kind":"surfaceTexture"},"encoder":{"kind":"encoderSurface"},"snapshot":{"kind":"yuv420","buffers":3}},
+            "aeFpsRange":"exactOr30Floor",
+            "sessionKeys":[{"tag":"vendor.session","type":"int64","values":[16384]}],
+            "requestKeys":[{"tag":"vendor.fps","type":"int32","values":[60]}],
+            "encoder":{"mime":"video/hevc","profile":"main","bitDepth":8,"bitrateMbps":45,"bitrateRangeMbps":[15,90],"cbr":true,"maxBFrames":0}
+          },
+          "4k30":{
+            "fallbackMode":"1080p30",
+            "flashMode":"off",
+            "session":{"class":"regular","template":"record"},
+            "streams":{"preview":{"kind":"surfaceTexture"},"encoder":{"kind":"encoderSurface"}},
+            "aeFpsRange":"exactOr30Floor",
+            "public":{"videoStabilization":"on","opticalStabilization":"off"},
+            "requestKeys":[{"tag":"vendor.videoMode","type":"int32","values":[4000]}],
+            "encoder":{"mime":"video/hevc","profile":"main","bitDepth":8,"bitrateMbps":60,"bitrateRangeMbps":[20,120],"cbr":true,"maxBFrames":0}
+          }
+        }
       }]
     })";
 }
@@ -75,6 +83,9 @@ void testValidAndEmbedded() {
             assert(selected->verified);
             assert(selected->rule == "model");
             assert(selected->json.find("vivo.control.videoMode") != std::string::npos);
+            assert(selected->json.find("4k60") != std::string::npos);
+            assert(selected->json.find("4k30") != std::string::npos);
+            assert(selected->json.find("3840") == std::string::npos);  // fixed sizes stay out of the config
         }
     }
     assert(found);
@@ -114,8 +125,8 @@ void rejects(const std::string& json, const std::string& needle, int line) {
 
 void testNegativeCases() {
     const std::string base = baseProfile();
-    REJECT(replaceOnce(base, "\"schema\":1", "\"schema\":2"), "unsupported schema");
-    REJECT(replaceOnce(base, "\"schema\":1,", "\"schema\":1, \"extra\":true,"), "unknown field extra");
+    REJECT(replaceOnce(base, "\"schema\":2", "\"schema\":1"), "unsupported schema");
+    REJECT(replaceOnce(base, "\"schema\":2,", "\"schema\":2, \"extra\":true,"), "unknown field extra");
     REJECT(replaceOnce(base, "\"id\":\"test\"", "\"id\":\"\""), "must not be empty");
     REJECT(replaceOnce(base, "\"defaultLens\":\"main\"", "\"defaultLens\":\"missing\""), "unknown lens");
     REJECT(replaceOnce(base, "\"defaultLens\":\"main\"", "\"defaultLens\":\"main\",\"extra\":1"), "unknown field extra");
@@ -124,22 +135,21 @@ void testNegativeCases() {
     REJECT(replaceOnce(base, "\"match\":{", "\"match\":{\"extra\":1,"), "unknown field extra");
     REJECT(replaceOnce(base, "\"models\":[\"MODEL\"]", "\"models\":[]"), "not listed in models");
     REJECT(replaceOnce(base, "\"verifiedModels\":[\"MODEL\"]", "\"verifiedModels\":[\"OTHER\"]"), "not listed in models");
-    // Duplicates and references.
+    // Lens/mode structure and fixed-mode keys.
     REJECT(replaceOnce(base, "\"id\":\"main\"", "\"id\":\"main2\""), "defaultLens");
-    REJECT(replaceOnce(base, "\"defaultMode\":\"1080p30\"", "\"defaultMode\":\"missing\""), "unknown mode");
-    REJECT(replaceOnce(base, "\"id\":\"regular30\"", "\"id\":\"regular60\""), "duplicate family id");
-    REJECT(replaceOnce(base, "\"uiOrder\":20", "\"uiOrder\":10"), "duplicate uiOrder");
+    REJECT(replaceOnce(base, "\"defaultMode\":\"1080p60\"", "\"defaultMode\":\"missing\""), "unknown mode");
     REJECT(replaceOnce(base, "\"order\":10", "\"order\":-1"), "must not be negative");
-    // Mode fields.
-    REJECT(replaceOnce(base, "\"family\":\"regular30\"", "\"family\":\"missing\""), "unknown family");
-    REJECT(replaceOnce(base, "\"id\":\"720p30\",\"family\":\"regular30\"", "\"id\":\"1080p30\",\"family\":\"regular30\""), "duplicate mode id");
-    REJECT(replaceOnce(base, "\"fallbackMode\":\"1080p30\",\"flashMode\":\"off\",\n           \"requestKeys\":[{\"tag\":\"vendor.eis\"", "\"fallbackMode\":\"1080p60\",\"flashMode\":\"off\",\n           \"requestKeys\":[{\"tag\":\"vendor.eis\""), "fallbackMode");
-    REJECT(replaceOnce(base, "\"fallbackMode\":\"1080p30\",\"flashMode\":\"off\",\n           \"requestKeys\"", "\"fallbackMode\":\"missing\",\"flashMode\":\"off\",\n           \"requestKeys\""), "unknown mode");
-    // 720p fallback to larger 1080p is an escalation.
-    REJECT(replaceOnce(base, "\"width\":1280,\"height\":720,\"fps\":30,", "\"width\":1280,\"height\":720,\"fps\":30,\"fallbackMode\":\"1080p60\","), "fallbackMode must reduce");
-    REJECT(replaceOnce(base, "\"id\":\"1080p30\",\"family\":\"regular30\",\"uiOrder\":10,\"width\":1920,\"height\":1080,\"fps\":30", "\"id\":\"1080p30\",\"family\":\"regular30\",\"uiOrder\":10,\"width\":1920,\"height\":1080,\"fps\":61"), "fallbackMode must reduce");
+    REJECT(replaceOnce(base, "\"order\":10", "\"order\":-0.5"), "expected int");
+    REJECT(replaceOnce(base, "\"1080p30\":{", "\"720p30\":{"), "unknown fixed mode 720p30");
+    REJECT(replaceOnce(base, "\"1080p30\":{", "\"1080p30\":{\"id\":\"1080p30\","), "unknown field id");
+    REJECT(replaceOnce(base, "\"4k30\":{", "\"4k30\":{\"width\":1280,"), "unknown field width");
+    REJECT(replaceOnce(base, "\"4k30\":{", "\"4k30\":{\"fps\":60,"), "unknown field fps");
+    // Fallback chains inside the lens.
+    REJECT(replaceOnce(base, "\"fallbackMode\":\"1080p30\"", "\"fallbackMode\":\"1080p60\""), "fallbackMode points to itself");
+    REJECT(replaceOnce(base, "\"fallbackMode\":\"1080p30\"", "\"fallbackMode\":\"missing\""), "unknown mode");
+    REJECT(replaceOnce(base, "\"4k30\":{\n            \"fallbackMode\":\"1080p30\"", "\"4k30\":{\n            \"fallbackMode\":\"1080p60\""), "fallbackMode must reduce");
     // Keys.
-    REJECT(replaceOnce(base, "\"requestKeys\":[{\"tag\":\"vendor.eis\",\"type\":\"int32\",\"values\":[14]}]", "\"requestKeys\":[{\"tag\":\"vendor.session\",\"type\":\"int32\",\"values\":[1]}]"), "duplicate tag");
+    REJECT(replaceOnce(base, "\"requestKeys\":[{\"tag\":\"vendor.fps\"", "\"requestKeys\":[{\"tag\":\"vendor.session\""), "duplicate tag");
     REJECT(replaceOnce(base, "\"values\":[1080]", "\"values\":[1080, 2]"), "scalar values need exactly one");
     REJECT(replaceOnce(base, "\"type\":\"int32Array\",\"values\":[3,1,0,0]", "\"type\":\"int32Array\",\"values\":[]"), "must not be empty");
     REJECT(replaceOnce(base, "\"type\":\"int64\",\"values\":[16384]", "\"type\":\"bogus\",\"values\":[1]"), "unsupported type");
@@ -162,8 +172,7 @@ void testNegativeCases() {
     REJECT(replaceOnce(base, "\"videoStabilization\":\"on\"", "\"videoStabilization\":\"auto\""), "unsupported value auto");
     REJECT(replaceOnce(base, "\"flashMode\":\"off\"", "\"flashMode\":\"torch\""), "unsupported value torch");
     REJECT(replaceOnce(base, "\"aeFpsRange\":\"exactOr30Floor\"", "\"aeFpsRange\":\"range\""), "unsupported value range");
-    REJECT(replaceOnce(base, "\"lenses\":[", "\"lenses\":[],\"unused\":[") /* invalid JSON */, "");
-    REJECT(std::string("{\"schema\":1,") + base.substr(12), "");  // malformed JSON sanity
+    REJECT(std::string("{\"schema\":2,") + base.substr(12), "");  // malformed JSON sanity
 }
 
 }  // namespace

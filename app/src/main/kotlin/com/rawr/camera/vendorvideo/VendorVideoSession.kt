@@ -253,10 +253,6 @@ class VendorVideoSession(
         val token = ++generation
         idleSession?.let { runCatching { it.stopRepeating(); it.close() } }
         idleSession = null
-        val family = lens.families[mode.familyId] ?: run {
-            onError("Mode ${mode.id} has no family")
-            return
-        }
         onState("configuring")
         scope.launch {
             val acquired = withContext(Dispatchers.IO) {
@@ -275,7 +271,7 @@ class VendorVideoSession(
                 val outputs = mutableListOf<OutputConfiguration>()
                 outputs += outputConfiguration(preview, lens)
                 outputs += outputConfiguration(encoderSurface, lens)
-                val snapshotBuffers = family.snapshotBuffers
+                val snapshotBuffers = mode.snapshotBuffers
                 if (snapshotBuffers != null) {
                     val reader = ImageReader.newInstance(mode.width, mode.height,
                         android.graphics.ImageFormat.YUV_420_888, snapshotBuffers.coerceAtLeast(2))
@@ -295,7 +291,7 @@ class VendorVideoSession(
                         }
                         vendorSession = session
                         try {
-                            val request = buildVendorRequest(camera, session, family, mode, lens)
+                            val request = buildVendorRequest(camera, mode, lens)
                             session.setRepeatingRequest(request, captureCallback, mainHandler)
                             recording = true
                             // The vendor gate stays held until stopVendorSession/close (profile gate.hold == closed).
@@ -321,7 +317,7 @@ class VendorVideoSession(
                 val configuration = SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR, outputs, mainExecutor, sessionCallback
                 )
-                val sessionKeys = family.sessionKeys + mode.sessionKeys
+                val sessionKeys = mode.sessionKeys
                 if (sessionKeys.isNotEmpty()) {
                     val params = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
                     sessionKeys.forEach { applyKey(params, it, "session") }
@@ -345,8 +341,6 @@ class VendorVideoSession(
 
     private fun buildVendorRequest(
         camera: CameraDevice,
-        session: CameraCaptureSession,
-        family: VendorVideoFamily,
         mode: VendorVideoMode,
         lens: VendorVideoLens
     ): CaptureRequest {
@@ -354,17 +348,17 @@ class VendorVideoSession(
         builder.addTarget(previewSurface!!)
         builder.addTarget(encoderSurface!!)
         snapshotReader?.let { builder.addTarget(it.surface) }
-        applyPublicSettings(builder, family)
-        applyAeFpsRange(builder, mode, family)
-        (family.requestKeys + mode.requestKeys).forEach { applyKey(builder, it, "request") }
-        Log.i(TAG, "VENDOR_VIDEO_REQUEST mode=${mode.id} family=${family.id} lens=${lens.id} " +
+        applyPublicSettings(builder, mode)
+        applyAeFpsRange(builder, mode)
+        mode.requestKeys.forEach { applyKey(builder, it, "request") }
+        Log.i(TAG, "VENDOR_VIDEO_REQUEST mode=${mode.id} lens=${lens.id} " +
             "failedKeys=${failedKeys.joinToString(",")}")
         return builder.build()
     }
 
-    private fun applyPublicSettings(builder: CaptureRequest.Builder, family: VendorVideoFamily) {
-        if (family.videoStabilization != "default") {
-            val value = if (family.videoStabilization == "on") CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+    private fun applyPublicSettings(builder: CaptureRequest.Builder, mode: VendorVideoMode) {
+        if (mode.videoStabilization != "default") {
+            val value = if (mode.videoStabilization == "on") CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
             else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
             try {
                 builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, value)
@@ -372,8 +366,8 @@ class VendorVideoSession(
                 logKeyFailure("android.control.videoStabilizationMode", "request", error.message ?: "unsupported")
             }
         }
-        if (family.opticalStabilization != "default") {
-            val value = if (family.opticalStabilization == "on") CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+        if (mode.opticalStabilization != "default") {
+            val value = if (mode.opticalStabilization == "on") CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
             else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
             try {
                 builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, value)
@@ -383,12 +377,12 @@ class VendorVideoSession(
         }
     }
 
-    private fun applyAeFpsRange(builder: CaptureRequest.Builder, mode: VendorVideoMode, family: VendorVideoFamily) {
+    private fun applyAeFpsRange(builder: CaptureRequest.Builder, mode: VendorVideoMode) {
         // Camera2 target FPS ranges use plain frames per second (e.g. [60, 60]), not millihertz.
         val exact = android.util.Range(mode.fps, mode.fps)
         val applied = runCatching { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, exact) }
         if (applied.isSuccess) return
-        if (family.aeFpsRange == "exact") {
+        if (mode.aeFpsRange == "exact") {
             throw IllegalStateException("Exact ${mode.fps} fps range is unavailable", applied.exceptionOrNull())
         }
         val fallback = android.util.Range(minOf(mode.fps, 30), mode.fps)
