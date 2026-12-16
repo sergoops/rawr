@@ -25,6 +25,7 @@ import com.rawr.camera.video.VideoAudioInput
 import com.rawr.camera.video.VideoTimestampPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,7 +79,11 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     private var previewTexture: SurfaceTexture? = null
     private var previewSurface: Surface? = null
     private var session: VendorVideoSession? = null
-    private var hostStopped = true
+    @Volatile private var hostStopped = true
+    private val startLock = Any()
+    private var startGeneration = 0
+    private var inFlightStart: NativeExternalRecorder? = null
+    private var errorAfterPreviewReady: String? = null
     private var displayRotationDegrees = 0
     private var cameraGranted = false
     private var audioInput = VideoAudioInput()
@@ -109,6 +114,12 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         val displayName: String,
     ) {
         var finished = false
+    }
+
+    private sealed class StartOutcome {
+        class Started(val recorder: NativeExternalRecorder) : StartOutcome()
+        class Failed(val error: Throwable) : StartOutcome()
+        object Discarded : StartOutcome()
     }
 
     init {
@@ -165,7 +176,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onHostStart() {
-        hostStopped = false
+        synchronized(startLock) { hostStopped = false }
         if (previewSurface == null) previewTexture?.let { previewSurface = Surface(it) }
         startPreviewIfReady()
     }
@@ -175,7 +186,14 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
      * and the vendor gate, and leave no pending MediaStore item or half-stopped session behind.
      */
     fun onHostStop() {
-        hostStopped = true
+        val pendingRecorder = synchronized(startLock) {
+            hostStopped = true
+            startGeneration++
+            val pending = inFlightStart
+            inFlightStart = null
+            pending
+        }
+        errorAfterPreviewReady = null
         timerJob?.cancel()
         timerJob = null
         val activeSession = session
@@ -189,6 +207,11 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         if (activeRecorder != null) {
             runBlocking(Dispatchers.IO) {
                 runCatching { finishRecorder(activeRecorder, publish = true) }
+            }
+        }
+        if (pendingRecorder != null) {
+            runBlocking(Dispatchers.IO) {
+                runCatching { finishRecorder(pendingRecorder, publish = false) }
             }
         }
         runCatching { activeSession?.close() }
@@ -239,6 +262,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun dismissError() {
+        errorAfterPreviewReady = null
         _state.value = _state.value.copy(error = null)
     }
 
@@ -247,6 +271,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun retryPreview() {
+        errorAfterPreviewReady = null
         _state.value = _state.value.copy(error = null)
         if (cameraGranted) {
             restartPreview()
@@ -292,6 +317,19 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         startPreviewIfReady()
     }
 
+    /** Restores the idle preview after a failed vendor session while keeping the error visible. */
+    private fun restorePreviewWithError(message: String) {
+        pendingStart = null
+        starting = false
+        stopping = false
+        stopRecordingInProgress = false
+        errorAfterPreviewReady = message
+        _state.value = _state.value.copy(
+            busy = false, recording = false, status = "", elapsedMs = 0L, error = message
+        )
+        restartPreview()
+    }
+
     private fun startPreviewIfReady() {
         val profile = profile ?: return
         val surface = previewSurface ?: return
@@ -299,7 +337,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         val mode = _state.value.mode ?: return
         if (!cameraGranted || hostStopped || session != null) return
         if (starting || stopping || _state.value.recording) return
-        _state.value = _state.value.copy(busy = true, status = "Opening camera", error = null)
+        _state.value = _state.value.copy(busy = true, status = "Opening camera", error = errorAfterPreviewReady)
         val created = VendorVideoSession(
             context = context,
             profile = profile,
@@ -335,7 +373,9 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             )
             startTimer()
         } else if (!stopRecordingInProgress && !stopping) {
-            _state.value = _state.value.copy(busy = false, status = "", error = null)
+            val restoredError = errorAfterPreviewReady
+            errorAfterPreviewReady = null
+            _state.value = _state.value.copy(busy = false, status = "", error = restoredError)
         }
     }
 
@@ -348,15 +388,14 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             recorder = null
             starting = false
             viewModelScope.launch {
-                if (rec != null) withContext(Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+                if (rec != null) {
+                    withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+                }
+                if (hostStopped) return@launch
                 if (pending != null && pending.index + 1 < pending.chain.size) {
                     attemptStart(pending, pending.index + 1)
                 } else {
-                    pendingStart = null
-                    _state.value = _state.value.copy(
-                        busy = false, recording = false, status = "",
-                        error = message
-                    )
+                    restorePreviewWithError(message)
                 }
             }
             return
@@ -366,6 +405,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         if (stopping || stopRecordingInProgress) return
+        errorAfterPreviewReady = null
         _state.value = _state.value.copy(busy = false, status = "", error = message)
     }
 
@@ -393,9 +433,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         if (index >= pending.chain.size) {
-            pendingStart = null
-            starting = false
-            _state.value = _state.value.copy(busy = false, status = "", error = pending.lastError)
+            restorePreviewWithError(pending.lastError ?: "Could not start recording")
             return
         }
         val lens = _state.value.lens ?: return
@@ -408,39 +446,64 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             busy = true, status = "Starting ${mode.label}", error = null, recording = false, elapsedMs = 0L
         )
         pendingStart = PendingStart(pending.chain, index, pending.rotationDegrees, pending.lastError)
+        val generation = synchronized(startLock) { ++startGeneration }
+        val rotationDegrees = pending.rotationDegrees
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching { startRecorder(lens, mode, pending.rotationDegrees) }
+            val outcome = withContext(NonCancellable + Dispatchers.IO) {
+                val attempt = runCatching { startRecorder(lens, mode, rotationDegrees) }
+                val candidate = attempt.getOrNull()
+                if (candidate == null) {
+                    StartOutcome.Failed(attempt.exceptionOrNull() ?: IllegalStateException("Could not start recording"))
+                } else {
+                    val accepted = synchronized(startLock) {
+                        if (hostStopped || generation != startGeneration) false
+                        else {
+                            inFlightStart = candidate
+                            true
+                        }
+                    }
+                    if (accepted) {
+                        StartOutcome.Started(candidate)
+                    } else {
+                        runCatching { finishRecorder(candidate, publish = false) }
+                        StartOutcome.Discarded
+                    }
+                }
             }
-            if (hostStopped) {
-                result.getOrNull()?.let { rec ->
-                    withContext(Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+            if (outcome is StartOutcome.Discarded) return@launch
+            if (outcome is StartOutcome.Failed) {
+                starting = false
+                if (hostStopped || generation != startGeneration) return@launch
+                if (index + 1 < pending.chain.size) {
+                    pending.lastError = outcome.error.message ?: "Could not start recording"
+                    attemptStart(pending, index + 1)
+                } else {
+                    restorePreviewWithError(outcome.error.message ?: "Could not start recording")
                 }
                 return@launch
             }
-            result.onSuccess { rec ->
-                recorder = rec
-                val activeSession = session
-                if (activeSession == null) {
-                    recorder = null
-                    starting = false
-                    withContext(Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
-                    _state.value = _state.value.copy(busy = false, status = "", error = "Camera is not ready")
-                    return@launch
-                }
-                activeSession.startVendorRecording(rec.surface, lens, mode)
-            }.onFailure { error ->
-                starting = false
-                if (index + 1 < pending.chain.size) {
-                    pending.lastError = error.message ?: "Could not start recording"
-                    attemptStart(pending, index + 1)
-                } else {
-                    pendingStart = null
-                    _state.value = _state.value.copy(
-                        busy = false, status = "", error = error.message ?: "Could not start recording"
-                    )
+            val rec = (outcome as StartOutcome.Started).recorder
+            val accepted = synchronized(startLock) {
+                if (hostStopped || generation != startGeneration || inFlightStart !== rec) false
+                else {
+                    inFlightStart = null
+                    true
                 }
             }
+            if (!accepted) {
+                withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+                return@launch
+            }
+            recorder = rec
+            val activeSession = session
+            if (activeSession == null) {
+                recorder = null
+                starting = false
+                withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+                restorePreviewWithError("Camera is not ready")
+                return@launch
+            }
+            activeSession.startVendorRecording(rec.surface, lens, mode)
         }
     }
 
@@ -522,16 +585,19 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         rec.surface.let { runCatching { it.release() } }
         val ok = json.optBoolean("ok", false)
         if (ok && publish) {
-            return runCatching {
-                outputStore.publish(rec.uri)
-                rec.journal.appendText(JSONObject().put("event", "published").toString() + "\n")
-                rec.index.delete()
-                Unit
-            }.onFailure {
-                runCatching { outputStore.delete(rec.uri) }
-                runCatching { rec.journal.appendText(JSONObject().put("event", "error").put("error", it.toString()).toString() + "\n") }
+            val publishResult = runCatching { outputStore.publish(rec.uri) }
+            if (publishResult.isSuccess) {
+                runCatching { rec.journal.appendText(JSONObject().put("event", "published").toString() + "\n") }
                 runCatching { rec.index.delete() }
+                return Result.success(Unit)
             }
+            val publishError = publishResult.exceptionOrNull() ?: IllegalStateException("Could not publish recording")
+            runCatching { outputStore.delete(rec.uri) }
+            runCatching {
+                rec.journal.appendText(JSONObject().put("event", "error").put("error", publishError.toString()).toString() + "\n")
+            }
+            runCatching { rec.index.delete() }
+            return Result.failure(publishError)
         }
         runCatching { outputStore.delete(rec.uri) }
         runCatching {
@@ -559,8 +625,8 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         _state.value = _state.value.copy(recording = false, busy = true, status = "Stopping")
         session?.stopVendorSession(resumePreview = true)
         viewModelScope.launch {
-            val result = if (rec != null) withContext(Dispatchers.IO) {
-                runCatching { finishRecorder(rec, publish = true) }
+            val result = if (rec != null) withContext(NonCancellable + Dispatchers.IO) {
+                finishRecorder(rec, publish = true)
             } else Result.success(Unit)
             stopping = false
             stopRecordingInProgress = false
@@ -588,7 +654,9 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         _state.value = _state.value.copy(recording = false, busy = true, status = "Stopping")
         session?.stopVendorSession(resumePreview = true)
         viewModelScope.launch {
-            if (rec != null) withContext(Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+            if (rec != null) {
+                withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+            }
             stopping = false
             stopRecordingInProgress = false
             _state.value = _state.value.copy(

@@ -77,7 +77,7 @@ class VendorVideoSession(
     private fun openCamera() {
         val lens = lens ?: return
         val id = lens.cameraId
-        if (id.toIntOrNull()?.let { it in 0..63 } != true && id.isEmpty()) {
+        if (id.toIntOrNull()?.let { it in 0..63 } != true) {
             onError("Camera $id is not configured")
             return
         }
@@ -396,7 +396,7 @@ class VendorVideoSession(
         releaseGate()
         camera?.let { runCatching { it.close() } }
         camera = null
-        previewSurface?.let { runCatching { it.release() } }
+        // previewSurface belongs to the caller (ViewModel) and is reused across sessions.
         previewSurface = null
         renderView?.let { runCatching { it.release() } }
         renderView = null

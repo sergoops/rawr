@@ -16,7 +16,16 @@ std::string systemProperty(const std::string& name) {
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_rawr_camera_integration_NativePreviewEngine_vendorVideoProfileJson(JNIEnv* env, jobject) {
     std::string error;
-    const std::string json = rawrcam::vendor_video::deviceVendorVideoProfileJson(systemProperty, &error);
+    const auto selected = rawrcam::vendor_video::selectVendorVideoProfile(
+        rawrcam::vendor_video::builtInVendorVideoProfileSources(), systemProperty, &error);
+    std::string json;
+    if (selected) {
+        json = selected->json;
+        const size_t brace = json.find('{');
+        if (brace != std::string::npos) {
+            json.insert(brace + 1, std::string("\"verified\":") + (selected->verified ? "true," : "false,"));
+        }
+    }
     if (!error.empty()) {
         jclass logClass = env->FindClass("android/util/Log");
         if (logClass) {
