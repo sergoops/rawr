@@ -49,7 +49,8 @@ class VendorVideoCallbacks(
     val onSetBitrate: (Int) -> Unit = {},
     val onToggleRecording: () -> Unit = {},
     val onRetry: () -> Unit = {},
-    val onDismissError: () -> Unit = {}
+    val onDismissError: () -> Unit = {},
+    val onDeviceRotationChanged: (Int) -> Unit = {}
 )
 
 internal fun formatVendorElapsed(ms: Long): String {
@@ -117,12 +118,14 @@ private fun previewTransform(viewWidth: Int, viewHeight: Int, rotationDegrees: I
     val bufferHeight = 1080f
     val cx = viewWidth / 2f
     val cy = viewHeight / 2f
-    // Undo TextureView's default stretch of the buffer to the view bounds.
-    matrix.postScale(bufferWidth / viewWidth, bufferHeight / viewHeight, cx, cy)
-    matrix.postRotate(rotationDegrees.toFloat(), cx, cy)
-    val rotated = rotationDegrees == 90 || rotationDegrees == 270
+    // Camera2 bakes the sensor orientation into the buffer transform, so TextureView already sees the preview
+    // turned upright: its default bounds are the oriented dimensions, not the raw 1920x1080 stream size.
+    val rotated = rotationDegrees % 180 != 0
     val shownWidth = if (rotated) bufferHeight else bufferWidth
     val shownHeight = if (rotated) bufferWidth else bufferHeight
+    matrix.postScale(shownWidth / viewWidth, shownHeight / viewHeight, cx, cy)
+    val contentRotation = ((rotationDegrees + 270) % 360).toFloat()
+    matrix.postRotate(contentRotation, cx, cy)
     val scale = max(viewWidth / shownWidth, viewHeight / shownHeight)
     matrix.postScale(scale, scale, cx, cy)
     if (mirror) matrix.postScale(-1f, 1f, cx, cy)

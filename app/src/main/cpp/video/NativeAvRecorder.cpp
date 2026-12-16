@@ -328,6 +328,16 @@ void NativeAvRecorder::drainVideo() noexcept {
                     const uint8_t* data =
                         AMediaCodec_getOutputBuffer(videoCodec_, static_cast<size_t>(index), &capacity);
                     const int64_t bootPtsUs = info.presentationTimeUs + monotonicToBootUs_;
+                    if (settings_.externalInput) {
+                        int64_t previous = lastDecodedVideoBootUs_.load();
+                        while (bootPtsUs > previous &&
+                               !lastDecodedVideoBootUs_.compare_exchange_weak(previous, bootPtsUs)) {}
+                    }
+                    const int64_t boundary = settings_.externalInput ? stopBoundaryUs_.load() : -1;
+                    if (boundary >= 0 && bootPtsUs > boundary) {
+                        // Keep draining past the stop boundary without muxing: receiving this frame proves every
+                        // pre-boundary camera frame has already passed through the encoder.
+                    } else {
                     // Quantize to the selected fps grid so one short delta (startup
                     // burst, catch-up, jitter, B-frame reorder) cannot produce a
                     // bogus MediaInfo max (e.g. 200fps on a 24fps recording).
@@ -340,6 +350,11 @@ void NativeAvRecorder::drainVideo() noexcept {
                         snappedPtsUs = firstVideoPtsUs_ + std::max<int64_t>(0, slots) * frameDurUs;
                         if (lastSnappedVideoPtsUs_ >= 0 && snappedPtsUs <= lastSnappedVideoPtsUs_)
                             snappedPtsUs = lastSnappedVideoPtsUs_ + frameDurUs;
+                    }
+                    if (firstVideoPtsUs_ < 0) {
+                        firstVideoPtsUs_ = bootPtsUs;
+                        snappedPtsUs = bootPtsUs;
+                        videoStartBootUs_.store(bootPtsUs);
                     }
                     writeSample(Track::Video, data, capacity, info, snappedPtsUs);
                     videoStarted_.store(true);
@@ -364,10 +379,6 @@ void NativeAvRecorder::drainVideo() noexcept {
                                                1;
                         if (missed > 0) encodedFrameGaps_ += static_cast<uint64_t>(missed);
                     }
-                    if (firstVideoPtsUs_ < 0) {
-                        firstVideoPtsUs_ = bootPtsUs;
-                        snappedPtsUs = bootPtsUs;
-                    }
                     lastVideoPtsUs_ = bootPtsUs;
                     lastSnappedVideoPtsUs_ = snappedPtsUs;
                     recentVideoPtsUs_.push_back(snappedPtsUs);
@@ -377,6 +388,7 @@ void NativeAvRecorder::drainVideo() noexcept {
                     encoderLatencyMs_ = encodedFrames_ == 0 ? latency : encoderLatencyMs_ * 0.9 + latency * 0.1;
                     encoderLatencyPeak_.add(bootNs(), latency);
                     ++encodedFrames_;
+                    }
                 }
             } catch (...) {
                 AMediaCodec_releaseOutputBuffer(videoCodec_, static_cast<size_t>(index), false);
@@ -435,9 +447,60 @@ void NativeAvRecorder::drainAudio(bool untilEos) {
 
 void NativeAvRecorder::onAudioBlock(const AudioInput::Block& block) {
     if (!audioRunning_.load()) return;
-    // With an external camera Surface the microphone starts before the first video frame arrives; drop those
-    // leading audio blocks so audio never precedes video in the mux timeline.
-    if (settings_.externalInput && !videoStarted_.load()) return;
+    if (settings_.externalInput && !audioSyncDone_) {
+        if (!videoStarted_.load()) {
+            // Hold microphone blocks until the first encoded camera frame gives the mux its video origin.
+            try {
+                PendingAudioBlock buffered;
+                buffered.inputChannels = audioInput_ ? audioInput_->channels() : AudioInput::kMaxChannels;
+                buffered.frames = block.frames;
+                buffered.firstFrameBootNs = block.firstFrameBootNs;
+                const size_t samples =
+                    static_cast<size_t>(block.frames) * static_cast<size_t>(buffered.inputChannels);
+                buffered.pcm.assign(block.pcm, block.pcm + samples);
+                pendingAudio_.push_back(std::move(buffered));
+                while (pendingAudio_.size() > 512) pendingAudio_.pop_front();
+            } catch (const std::exception& error) {
+                setFailure(error.what());
+            }
+            return;
+        }
+        flushPendingAudio(videoStartBootUs_.load());
+    }
+    writeAudioBlock(block);
+}
+
+void NativeAvRecorder::flushPendingAudio(int64_t firstVideoBootUs) noexcept {
+    audioSyncDone_ = true;
+    std::deque<PendingAudioBlock> pending;
+    pending.swap(pendingAudio_);
+    try {
+        for (auto& item : pending) {
+            if (item.frames <= 0 || item.pcm.empty()) continue;
+            int startFrame = 0;
+            if (firstVideoBootUs >= 0) {
+                const int64_t startUs = item.firstFrameBootNs / 1'000;
+                if (startUs < firstVideoBootUs) {
+                    const int64_t deltaUs = firstVideoBootUs - startUs;
+                    startFrame = static_cast<int>(std::min<int64_t>(
+                        item.frames, (deltaUs * AudioInput::kSampleRate + 999'999) / 1'000'000));
+                }
+            }
+            if (startFrame >= item.frames) continue;
+            const int channels = item.inputChannels > 0 ? item.inputChannels : 1;
+            AudioInput::Block block;
+            block.pcm = item.pcm.data() + static_cast<size_t>(startFrame) * static_cast<size_t>(channels);
+            block.frames = item.frames - startFrame;
+            block.firstFrameBootNs = item.firstFrameBootNs +
+                static_cast<int64_t>(startFrame) * 1'000'000'000LL / AudioInput::kSampleRate;
+            writeAudioBlock(block);
+        }
+    } catch (const std::exception& error) {
+        setFailure(error.what());
+    }
+}
+
+void NativeAvRecorder::writeAudioBlock(const AudioInput::Block& block) {
     try {
         const int inputChannels = audioInput_->channels();
         const int channels = actualAudioChannels_;
@@ -544,15 +607,34 @@ void NativeAvRecorder::finishAudio() noexcept {
     }
 }
 
+bool NativeAvRecorder::stopAudio() noexcept {
+    // The stop-button time bounds both tracks: audio ends here and post-boundary video frames are dropped, while
+    // camera requests keep running until the encoder proves all earlier frames reached it.
+    if (settings_.externalInput) stopBoundaryUs_.store(bootNs() / 1'000);
+    if (audioFinished_.exchange(true)) return true;
+    if (audioInput_) audioInput_->setSink({});
+    audioRunning_.store(false);
+    if (settings_.externalInput && !audioSyncDone_ && videoStarted_.load()) {
+        flushPendingAudio(videoStartBootUs_.load());
+    }
+    finishAudio();
+    return true;
+}
+
 bool NativeAvRecorder::stop() noexcept {
     if (!started_) {
         cleanup();
         return false;
     }
     started_ = false;
-    if (audioInput_) audioInput_->setSink({});
-    audioRunning_.store(false);
-    finishAudio();
+    if (!audioFinished_.exchange(true)) {
+        if (audioInput_) audioInput_->setSink({});
+        audioRunning_.store(false);
+        if (settings_.externalInput && !audioSyncDone_ && videoStarted_.load()) {
+            flushPendingAudio(videoStartBootUs_.load());
+        }
+        finishAudio();
+    }
     stopRequested_.store(true);
     if (videoCodec_) {
         const media_status_t status = AMediaCodec_signalEndOfInputStream(videoCodec_);

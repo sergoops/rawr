@@ -149,6 +149,26 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_rawr_camera_video_NativeAvEngine_n
     return env->NewStringUTF(result.c_str());
 }
 
+extern "C" JNIEXPORT jboolean JNICALL Java_com_rawr_camera_video_NativeAvEngine_nativeStopAudio(
+    JNIEnv* env, jobject, jlong handle) {
+    NativeAvRecorder* instance = recorder(handle);
+    if (!instance) {
+        throwJava(env, "native recorder handle is null");
+        return JNI_FALSE;
+    }
+    return instance->stopAudio() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL Java_com_rawr_camera_video_NativeAvEngine_nativeStopBoundaryReached(
+    JNIEnv* env, jobject, jlong handle) {
+    NativeAvRecorder* instance = recorder(handle);
+    if (!instance) {
+        throwJava(env, "native recorder handle is null");
+        return JNI_FALSE;
+    }
+    return instance->stopBoundaryReached() ? JNI_TRUE : JNI_FALSE;
+}
+
 // Finishes a recording interrupted before stop(): rebuilds moov from its sample
 // index, then writes device/LOG metadata as stop() would. Takes ownership of fd.
 extern "C" JNIEXPORT void JNICALL Java_com_rawr_camera_video_NativeAvEngine_nativeRecover(

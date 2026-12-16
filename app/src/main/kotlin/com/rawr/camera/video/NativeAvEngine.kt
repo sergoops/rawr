@@ -25,5 +25,7 @@ internal class NativeAvEngine {
     external fun nativeSupportedTimestampPolicies(): IntArray
     external fun nativeSurface(handle: Long): Surface
     external fun nativeStats(handle: Long): String
+    external fun nativeStopAudio(handle: Long): Boolean
+    external fun nativeStopBoundaryReached(handle: Long): Boolean
     external fun nativeStop(handle: Long): String
 }

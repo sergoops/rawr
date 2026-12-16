@@ -214,7 +214,8 @@ class MainActivity : ComponentActivity() {
                     onSetBitrate = vendorVideoViewModel::setBitrateMbps,
                     onToggleRecording = { toggleVendorRecording() },
                     onRetry = vendorVideoViewModel::retryPreview,
-                    onDismissError = vendorVideoViewModel::dismissError
+                    onDismissError = vendorVideoViewModel::dismissError,
+                    onDeviceRotationChanged = vendorVideoViewModel::updateDeviceRotation
                 )
             }
             androidx.compose.runtime.LaunchedEffect(Unit) {

@@ -35,7 +35,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -89,6 +88,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     private var inFlightStart: NativeExternalRecorder? = null
     private var errorAfterPreviewReady: String? = null
     private var displayRotationDegrees = 0
+    private var deviceRotationDegrees = 0
     private var cameraGranted = false
     private var audioInput = VideoAudioInput()
     private var saveLocationId = "storage.dcim_camera"
@@ -211,10 +211,13 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         previewSurface = null
         _state.value = _state.value.copy(recording = false, busy = false, status = "", elapsedMs = 0L)
         cleanupScope.launch {
-            runCatching { activeSession?.stopVendorSession() }
-            if (activeRecorder != null) runCatching { finishRecorder(activeRecorder, publish = true) }
+            if (activeRecorder != null) {
+                finishExternalRecording(activeSession, activeRecorder, publish = true, waitForBoundary = true)
+            } else {
+                runCatching { activeSession?.stopVendorSession() }
+                runCatching { activeSession?.close() }
+            }
             if (pendingRecorder != null) runCatching { finishRecorder(pendingRecorder, publish = false) }
-            runCatching { activeSession?.close() }
             surface?.let { runCatching { it.release() } }
         }
     }
@@ -222,6 +225,11 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     fun updateDisplayRotation(degrees: Int) {
         displayRotationDegrees = degrees
         refreshRotation()
+    }
+
+    /** Physical device rotation from the capture screen's orientation sensor; used for video metadata rotation. */
+    fun updateDeviceRotation(degrees: Int) {
+        deviceRotationDegrees = ((degrees % 360) + 360) % 360
     }
 
     fun selectLens(id: String) {
@@ -253,7 +261,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         if (starting || stopping || _state.value.busy) return
         this.displayRotationDegrees = displayRotationDegrees
         refreshRotation()
-        if (_state.value.recording) stopRecording() else beginStartRecording(displayRotationDegrees)
+        if (_state.value.recording) stopRecording() else beginStartRecording(deviceRotationDegrees)
     }
 
     fun reportError(message: String) {
@@ -613,6 +621,46 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         return Result.failure(IllegalStateException(reason))
     }
 
+    /** Stops both tracks at the button boundary; blocks on IO while the last pre-boundary camera frames drain. */
+    private fun finishExternalRecording(
+        activeSession: VendorVideoSession?,
+        rec: NativeExternalRecorder?,
+        publish: Boolean,
+        waitForBoundary: Boolean,
+    ): Result<Unit> {
+        val startedAt = SystemClock.elapsedRealtime()
+        var boundaryReached = !waitForBoundary || rec == null
+        if (rec != null) {
+            runCatching { engine.nativeStopAudio(rec.handle) }
+            if (waitForBoundary) {
+                val deadline = SystemClock.elapsedRealtime() + STOP_DRAIN_MAX_MS
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    if (runCatching { engine.nativeStopBoundaryReached(rec.handle) }.getOrDefault(false)) {
+                        boundaryReached = true
+                        break
+                    }
+                    Thread.sleep(20L)
+                }
+            }
+        }
+        val drainedAt = SystemClock.elapsedRealtime()
+        // Camera requests stayed live after the tap so in-flight frames kept arriving; the stop boundary was
+        // reached in the encoder, so stopping repeating now can no longer cut frames captured before the tap.
+        runCatching { activeSession?.stopVendorRepeating() }
+        val result = if (rec != null) finishRecorder(rec, publish = publish) else Result.success(Unit)
+        val finishedAt = SystemClock.elapsedRealtime()
+        runCatching { activeSession?.stopVendorSession() }
+        val sessionAt = SystemClock.elapsedRealtime()
+        runCatching { activeSession?.close() }
+        Log.i(
+            "RawrVendorVideo",
+            "VENDOR_VIDEO_STOP drainMs=${drainedAt - startedAt} boundaryReached=$boundaryReached " +
+                "finishMs=${finishedAt - drainedAt} sessionMs=${sessionAt - finishedAt} " +
+                "closeMs=${SystemClock.elapsedRealtime() - sessionAt}"
+        )
+        return result
+    }
+
     private fun stopRecording() {
         if (stopRecordingInProgress) return
         stopRecordingInProgress = true
@@ -625,20 +673,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         _state.value = _state.value.copy(recording = false, busy = true, status = "Stopping")
         viewModelScope.launch {
             val result = withContext(NonCancellable + Dispatchers.IO) {
-                val startedAt = SystemClock.elapsedRealtime()
-                // Close the camera session first and wait for onClosed so queued camera frames reach the encoder
-                // before the native recorder stops.
-                runCatching { activeSession?.stopVendorSession() }
-                val sessionAt = SystemClock.elapsedRealtime()
-                val finished = if (rec != null) finishRecorder(rec, publish = true) else Result.success(Unit)
-                val finishedAt = SystemClock.elapsedRealtime()
-                runCatching { activeSession?.close() }
-                Log.i(
-                    "RawrVendorVideo",
-                    "VENDOR_VIDEO_STOP sessionMs=${sessionAt - startedAt} finishMs=${finishedAt - sessionAt} " +
-                        "closeMs=${SystemClock.elapsedRealtime() - finishedAt}"
-                )
-                finished
+                finishExternalRecording(activeSession, rec, publish = true, waitForBoundary = true)
             }
             stopping = false
             stopRecordingInProgress = false
@@ -671,9 +706,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         _state.value = _state.value.copy(recording = false, busy = true, status = "Stopping")
         viewModelScope.launch {
             withContext(NonCancellable + Dispatchers.IO) {
-                runCatching { activeSession?.stopVendorSession() }
-                if (rec != null) runCatching { finishRecorder(rec, publish = false) }
-                runCatching { activeSession?.close() }
+                finishExternalRecording(activeSession, rec, publish = false, waitForBoundary = false)
             }
             stopping = false
             stopRecordingInProgress = false
@@ -706,6 +739,8 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private companion object {
+        // Upper bound for waiting until the encoder has drained every camera frame captured before the stop tap.
+        const val STOP_DRAIN_MAX_MS = 2000L
         const val KEY_LENS = "vendor.lens"
         fun modeKey(lensId: String) = "vendor.lens.$lensId.mode"
         fun bitrateKey(lensId: String, modeId: String) = "vendor.lens.$lensId.$modeId.bitrateMbps"

@@ -75,15 +75,30 @@ public:
 
     void start();
     bool stop() noexcept;
+    /** Stops the microphone track early so the stop button time bounds audio while video frames drain. */
+    bool stopAudio() noexcept;
+    /** True once a video sample at or after the stop boundary has passed through the encoder drain. */
+    [[nodiscard]] bool stopBoundaryReached() const noexcept {
+        const int64_t boundary = stopBoundaryUs_.load();
+        return boundary < 0 || lastDecodedVideoBootUs_.load() >= boundary;
+    }
     [[nodiscard]] ANativeWindow* inputWindow() const noexcept { return inputWindow_; }
     [[nodiscard]] std::string statsJson() const;
 
 private:
     enum class Track { Video, Audio };
+    struct PendingAudioBlock {
+        std::vector<float> pcm;
+        int frames = 0;
+        int inputChannels = 0;
+        int64_t firstFrameBootNs = 0;
+    };
     void configureVideo();
     void configureAudio();
     void drainVideo() noexcept;
     void onAudioBlock(const AudioInput::Block& block);
+    void writeAudioBlock(const AudioInput::Block& block);
+    void flushPendingAudio(int64_t firstVideoBootUs) noexcept;
     void finishAudio() noexcept;
     void drainAudio(bool untilEos);
     void setFormat(Track track, AMediaFormat* format);
@@ -114,6 +129,14 @@ private:
     std::atomic<bool> audioRunning_{false};
     std::atomic<bool> stopRequested_{false};
     std::atomic<bool> videoStarted_{false};
+    std::atomic<bool> audioFinished_{false};
+    std::atomic<int64_t> videoStartBootUs_{-1};
+    // External-input stop: frames at/after this wall-clock boot time are dropped; seeing one proves all earlier
+    // camera frames already reached the encoder.
+    std::atomic<int64_t> stopBoundaryUs_{-1};
+    std::atomic<int64_t> lastDecodedVideoBootUs_{-1};
+    std::deque<PendingAudioBlock> pendingAudio_;
+    bool audioSyncDone_ = false;
     bool started_ = false;
     mutable std::mutex muxerMutex_;
     mutable std::mutex statsMutex_;

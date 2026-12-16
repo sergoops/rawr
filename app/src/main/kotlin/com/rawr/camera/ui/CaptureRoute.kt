@@ -117,6 +117,7 @@ fun CaptureRoute(
         onDeviceRotationChanged = {
             previewCoordinator.setCaptureDeviceRotationDegrees(it)
             deviceRotationDegrees = it
+            vendorCallbacks.onDeviceRotationChanged(it)
         }
     )
     androidx.compose.runtime.CompositionLocalProvider(LocalLiveReadouts provides live) {
