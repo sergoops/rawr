@@ -55,7 +55,6 @@ data class VendorVideoUiState(
     val status: String = "",
     val elapsedMs: Long = 0L,
     val error: String? = null,
-    val savedMessage: String? = null,
     val previewRotationDegrees: Int = 0,
     val mirror: Boolean = false,
     val cameraGranted: Boolean = false
@@ -271,10 +270,6 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     fun dismissError() {
         errorAfterPreviewReady = null
         _state.value = _state.value.copy(error = null)
-    }
-
-    fun clearSavedMessage() {
-        _state.value = _state.value.copy(savedMessage = null)
     }
 
     fun retryPreview() {
@@ -684,7 +679,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             if (error == null) {
                 errorAfterPreviewReady = null
                 _state.value = _state.value.copy(
-                    busy = false, status = "", error = null, elapsedMs = 0L, savedMessage = "Saved to gallery"
+                    busy = false, status = "", error = null, elapsedMs = 0L
                 )
             } else {
                 errorAfterPreviewReady = error

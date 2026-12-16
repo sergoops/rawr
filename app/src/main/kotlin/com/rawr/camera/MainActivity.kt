@@ -222,12 +222,6 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
                 }
             }
-            androidx.compose.runtime.LaunchedEffect(vendorState.savedMessage) {
-                vendorState.savedMessage?.let { message ->
-                    Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
-                    vendorVideoViewModel.clearSavedMessage()
-                }
-            }
             CaptureTheme {
                 CaptureRoute(
                     controller = captureViewModel.controller,
