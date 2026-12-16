@@ -17,6 +17,8 @@ file(GLOB native_headers "${RAWR_ROOT}/native/*/include" "${RAWR_ROOT}/native/mu
 add_subdirectory("${RAWR_ROOT}/native/tinydng" "${CMAKE_CURRENT_BINARY_DIR}/tinydng")
 include("${APP}/cmake/CameraProfiles.cmake")
 rawr_embed_camera_profiles("${CMAKE_CURRENT_BINARY_DIR}/generated/camera/BuiltInCameraProfiles.inc")
+include("${APP}/cmake/VendorVideoProfiles.cmake")
+rawr_embed_vendor_video_profiles("${CMAKE_CURRENT_BINARY_DIR}/generated/vendor_video/BuiltInVendorVideoProfiles.inc")
 function(rawr_test name)
   add_executable(${name} ${ARGN})
   target_include_directories(${name} PRIVATE "${APP}" "${RAWR_ROOT}/native/tinydng" "${CMAKE_CURRENT_BINARY_DIR}/generated" ${native_headers} ${Vulkan_INCLUDE_DIRS})
@@ -262,6 +264,9 @@ rawr_test(camera_profile_test
   "${APP}/color/DcpProfile.cpp"
   "${APP}/color/ColorMath.cpp"
   "${APP}/geometry/LensDistortion.cpp")
+rawr_test(vendor_video_profile_test
+  "${RAWR_ROOT}/tests/native/vendor_video_profile_test.cpp"
+  "${APP}/vendor_video/VendorVideoProfileJson.cpp")
 rawr_test(profile_schema_test
   "${RAWR_ROOT}/tests/native/profile_schema_test.cpp"
   "${APP}/camera/CameraRouting.cpp"

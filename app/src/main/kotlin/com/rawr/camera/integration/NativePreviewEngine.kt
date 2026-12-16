@@ -73,6 +73,9 @@ class NativePreviewEngine {
     external fun builtInCameraProfile(): String
     external fun deviceCameraProfiles(): Array<String>
 
+    /** Resolved vendor-video profile JSON for this device, or "" when no valid profile matches. */
+    external fun vendorVideoProfileJson(): String
+
     /** A lens camera profile (.dcp) file: [error, name, summary]; error is empty when the app can use it. */
     external fun inspectCameraProfile(path: String): Array<String>
 

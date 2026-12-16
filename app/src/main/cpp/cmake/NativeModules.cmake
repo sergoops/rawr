@@ -185,6 +185,7 @@ rawrcam_module(video
     video/AudioInput.cpp
     video/MovMuxer.cpp
     video/NativeAvRecorder.cpp
+    video/NativeEncoderSlot.cpp
     video/Mp4MetadataPatcher.cpp
     video/HevcLogMetadata.cpp
 )

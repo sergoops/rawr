@@ -4,8 +4,11 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
@@ -17,12 +20,15 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.runtime.setValue
 import com.rawr.camera.architecture.TriggerCapture
 import com.rawr.camera.integration.NativeCameraUiSnapshot
 import com.rawr.camera.model.CaptureMode
 import com.rawr.camera.settings.SettingsActivity
 import com.rawr.camera.ui.CaptureRoute
 import com.rawr.camera.ui.CaptureTheme
+import com.rawr.camera.ui.VendorVideoCallbacks
+import com.rawr.camera.ui.VendorVideoLive
 import com.rawr.camera.ui.controls.VideoControlState
 import com.rawr.camera.video.AvSyncProbe
 import com.rawr.camera.video.P010WriterProbe
@@ -30,6 +36,7 @@ import com.rawr.camera.video.VideoCapabilityProbe
 import com.rawr.camera.video.VideoEncoderProbe
 import com.rawr.camera.video.VideoResolutionMode
 import com.rawr.camera.video.VideoVulkanProbe
+import com.rawr.camera.vendorvideo.VendorVideoViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -40,6 +47,18 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val captureViewModel: CaptureViewModel by viewModels()
+    private val vendorVideoViewModel: VendorVideoViewModel by viewModels()
+    private var vendorMode by androidx.compose.runtime.mutableStateOf(false)
+    private var displayListenerRegistered = false
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (vendorMode && displayId == display?.displayId) {
+                vendorVideoViewModel.updateDisplayRotation(currentDisplayRotationDegrees())
+            }
+        }
+    }
     private var started = false
     private var startGeneration = 0L
     private var diagnosticCapturePending = false
@@ -50,7 +69,12 @@ class MainActivity : ComponentActivity() {
 
     private val microphonePermissionLauncher: androidx.activity.result.ActivityResultLauncher<String> =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            microphoneRecordingPermission.onResult(granted)
+            if (vendorMode) {
+                if (granted) vendorVideoViewModel.toggleRecording(currentDisplayRotationDegrees())
+                else vendorVideoViewModel.reportError("Microphone permission required")
+            } else {
+                microphoneRecordingPermission.onResult(granted)
+            }
         }
     private val microphoneRecordingPermission: com.rawr.camera.video.MicrophoneRecordingPermission =
         com.rawr.camera.video.MicrophoneRecordingPermission(
@@ -192,6 +216,24 @@ class MainActivity : ComponentActivity() {
             val selectedVideo by videoSelection.collectAsStateWithLifecycle(initialVideoSelection)
             val recording by captureViewModel.recording.state.collectAsStateWithLifecycle()
             val videoAudioInput by captureViewModel.videoAudioInput.collectAsStateWithLifecycle()
+            val vendorState by vendorVideoViewModel.state.collectAsStateWithLifecycle()
+            val vendorLive = androidx.compose.runtime.remember(vendorVideoViewModel) {
+                VendorVideoLive(vendorVideoViewModel.telemetry, vendorVideoViewModel.elapsedMs)
+            }
+            val vendorCallbacks = androidx.compose.runtime.remember {
+                VendorVideoCallbacks(
+                    onEnterMode = { enterVendorMode() },
+                    onExitMode = { exitVendorMode() },
+                    onPreviewAvailable = vendorVideoViewModel::onPreviewAvailable,
+                    onPreviewDestroyed = vendorVideoViewModel::onPreviewDestroyed,
+                    onSelectLens = vendorVideoViewModel::selectLens,
+                    onSelectMode = vendorVideoViewModel::selectMode,
+                    onToggleRecording = { toggleVendorRecording() },
+                    onRetry = vendorVideoViewModel::retryPreview,
+                    onDismissError = vendorVideoViewModel::dismissError,
+                    onDeviceRotationChanged = vendorVideoViewModel::updateDeviceRotation
+                )
+            }
             androidx.compose.runtime.LaunchedEffect(Unit) {
                 captureViewModel.recording.errors.collect { message ->
                     Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
@@ -239,7 +281,11 @@ class MainActivity : ComponentActivity() {
                         timing = recording.timing,
                         audio = videoAudioInput
                     ),
-                    onToggleVideoRecording = ::toggleVideoRecording
+                    onToggleVideoRecording = ::toggleVideoRecording,
+                    vendorActive = vendorMode,
+                    vendorState = vendorState,
+                    vendorCallbacks = vendorCallbacks,
+                    vendorLive = vendorLive
                 )
             }
         }
@@ -260,6 +306,16 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             captureViewModel.refreshLatestGalleryImage()
+            if (vendorMode) {
+                if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    vendorVideoViewModel.updateDisplayRotation(currentDisplayRotationDegrees())
+                    vendorVideoViewModel.onHostStart()
+                    vendorVideoViewModel.onCameraPermission(true)
+                } else {
+                    vendorVideoViewModel.onCameraPermission(false)
+                }
+                return@launch
+            }
             if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 startPreviewAndMaybeDiagnosticCapture()
             } else {
@@ -352,8 +408,19 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Opened as Android's camera (CameraIntentActivity): Photo, or Video for the video camera action.
         CameraIntentRequest.take()?.let { captureViewModel.controller.dispatch(com.rawr.camera.architecture.SetCaptureMode(it)) }
+        if (!displayListenerRegistered) {
+            getSystemService(DisplayManager::class.java)
+                .registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+            displayListenerRegistered = true
+        }
+        if (vendorMode) vendorVideoViewModel.updateDisplayRotation(currentDisplayRotationDegrees())
         captureViewModel.foreground.resume(this)
         captureViewModel.setUiPresentationActive(true)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (vendorMode) vendorVideoViewModel.updateDisplayRotation(currentDisplayRotationDegrees())
     }
 
     override fun onUserLeaveHint() {
@@ -362,6 +429,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        if (displayListenerRegistered) {
+            getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
+            displayListenerRegistered = false
+        }
         captureViewModel.setUiPresentationActive(false)
         captureViewModel.foreground.pause(this)
         super.onPause()
@@ -371,6 +442,7 @@ class MainActivity : ComponentActivity() {
         captureViewModel.foreground.pause(this)
         started = false
         startGeneration++
+        if (vendorMode) vendorVideoViewModel.onHostStop()
         captureViewModel.stopPreviewAfterRecording()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onStop()
@@ -389,10 +461,52 @@ class MainActivity : ComponentActivity() {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) true else super.onKeyUp(keyCode, event)
 
     private fun triggerShutter() {
-        if (captureViewModel.controller.state.value.captureMode == CaptureMode.Video) {
+        if (vendorMode) {
+            toggleVendorRecording()
+        } else if (captureViewModel.controller.state.value.captureMode == CaptureMode.Video) {
             toggleVideoRecording()
         } else {
             captureViewModel.controller.dispatch(TriggerCapture)
+        }
+    }
+
+    private fun currentDisplayRotationDegrees(): Int =
+        when (display?.rotation ?: android.view.Surface.ROTATION_0) {
+            android.view.Surface.ROTATION_90 -> 90
+            android.view.Surface.ROTATION_180 -> 180
+            android.view.Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+
+    private fun enterVendorMode() {
+        if (vendorMode) return
+        val raw = captureViewModel.recording.state.value
+        if (raw.recording || raw.busy) return
+        vendorMode = true
+        captureViewModel.stopPreviewAfterRecording()
+        vendorVideoViewModel.updateDisplayRotation(currentDisplayRotationDegrees())
+        vendorVideoViewModel.onHostStart()
+        vendorVideoViewModel.onCameraPermission(
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    private fun exitVendorMode() {
+        if (!vendorMode) return
+        val vendor = vendorVideoViewModel.state.value
+        if (vendor.recording || vendor.busy) return
+        vendorVideoViewModel.onHostStop()
+        vendorMode = false
+        if (started) captureViewModel.startPreview()
+    }
+
+    private fun toggleVendorRecording() {
+        val vendor = vendorVideoViewModel.state.value
+        if (vendor.busy) return
+        if (vendor.recording || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            vendorVideoViewModel.toggleRecording(currentDisplayRotationDegrees())
+        } else {
+            microphonePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 

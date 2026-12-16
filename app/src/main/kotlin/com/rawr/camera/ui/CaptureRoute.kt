@@ -16,6 +16,7 @@ import com.rawr.camera.model.FilmSimQuickState
 import com.rawr.camera.model.RenderProfileQuickState
 import com.rawr.camera.model.controlProjection
 import com.rawr.camera.model.monitorProjection
+import com.rawr.camera.vendorvideo.VendorVideoUiState
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.rawr.camera.ui.controls.VideoControlState
@@ -40,7 +41,11 @@ fun CaptureRoute(
     quick: ViewfinderQuickState = ViewfinderQuickState(),
     onQuickEvent: (CaptureQuickEvent) -> Unit = {},
     videoControls: VideoControlState = VideoControlState(),
-    onToggleVideoRecording: () -> Unit
+    onToggleVideoRecording: () -> Unit,
+    vendorActive: Boolean = false,
+    vendorState: VendorVideoUiState = VendorVideoUiState(),
+    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks(),
+    vendorLive: VendorVideoLive = VendorVideoLive()
 ) {
     val controlFlow = androidx.compose.runtime.remember(controller) {
         controller.state.map { it.controlProjection().withoutLiveReadouts() }.distinctUntilChanged()
@@ -101,18 +106,26 @@ fun CaptureRoute(
             }
         )
     }
+    val vendorPreview = CapturePreview(
+        nativeContent = true,
+        deviceRotationDegrees = vendorState.previewRotationDegrees,
+        content = { VendorVideoPreview(vendorCallbacks, it) },
+        faceOverlay = {},
+        onScopePresentation = {}
+    )
     DeviceOrientationEffect(
         onOrientationChanged = { orientation -> controller.dispatch(SetOrientation(orientation)) },
         onDeviceRotationChanged = {
             previewCoordinator.setCaptureDeviceRotationDegrees(it)
             deviceRotationDegrees = it
+            vendorCallbacks.onDeviceRotationChanged(it)
         }
     )
     androidx.compose.runtime.CompositionLocalProvider(LocalLiveReadouts provides live) {
     CaptureScreen(
         state = state,
         dispatch = controller::dispatch,
-        preview = preview,
+        preview = if (vendorActive) vendorPreview else preview,
         monitor = monitor,
         renderProfiles = renderProfiles,
         onSelectRenderProfile = onSelectRenderProfile,
@@ -128,7 +141,11 @@ fun CaptureRoute(
         quick = quick,
         onQuickEvent = onQuickEvent,
         videoControls = videoControls,
-        onToggleVideoRecording = onToggleVideoRecording
+        onToggleVideoRecording = onToggleVideoRecording,
+        vendorActive = vendorActive,
+        vendorState = vendorState,
+        vendorCallbacks = vendorCallbacks,
+        vendorLive = vendorLive
     )
     }
 }

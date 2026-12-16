@@ -80,6 +80,7 @@ import com.rawr.camera.ui.controls.DrawerBaseHeight
 import com.rawr.camera.ui.controls.RulerPanel
 import com.rawr.camera.ui.controls.VideoControlState
 import com.rawr.camera.ui.controls.VideoRecordTimer
+import com.rawr.camera.vendorvideo.VendorVideoUiState
 import com.rawr.camera.ui.viewfinder.CaptureViewfinder
 import com.rawr.camera.ui.viewfinder.VideoTimingMonitor
 
@@ -112,15 +113,22 @@ internal fun PhysicalCaptureLayout(
     quick: ViewfinderQuickState = ViewfinderQuickState(),
     onQuickEvent: (CaptureQuickEvent) -> Unit = {},
     videoControls: VideoControlState = VideoControlState(),
-    onToggleVideoRecording: () -> Unit = {}
+    onToggleVideoRecording: () -> Unit = {},
+    vendorActive: Boolean = false,
+    vendorState: VendorVideoUiState = VendorVideoUiState(),
+    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks(),
+    vendorLive: VendorVideoLive = VendorVideoLive()
 ) {
     val isVideo = state.captureMode == CaptureMode.Video
     // Recording, or starting/stopping it, locks whatever would bounce the session.
-    val videoLocked = isVideo && (videoControls.busy || videoControls.recording)
+    val videoLocked = if (vendorActive) vendorState.busy || vendorState.recording
+    else isVideo && (videoControls.busy || videoControls.recording)
     // A wide crop (16:9 and beyond) leaves the 3:4 box mostly empty, so it takes the full-bleed box like 1080p/4K.
-    val wideCrop = if (isVideo) wideAspect(state.videoAspect.num, state.videoAspect.den)
+    val wideCrop = if (vendorActive) true
+    else if (isVideo) wideAspect(state.videoAspect.num, state.videoAspect.den)
     else wideAspect(state.photoAspect.num, state.photoAspect.den)
-    val videoBleed = if (isVideo) state.videoResolution != VideoResolutionMode.OPEN_GATE || wideCrop else wideCrop
+    val videoBleed = if (vendorActive) true
+    else if (isVideo) state.videoResolution != VideoResolutionMode.OPEN_GATE || wideCrop else wideCrop
     val arrangement = quick.arrangement
     val lensGroups = remember(state.capabilities.lenses, arrangement.groupLenses) {
         physicalLensGroups(state.capabilities.lenses).let { if (arrangement.groupLenses) it else it.separated() }
@@ -179,6 +187,9 @@ internal fun PhysicalCaptureLayout(
     LaunchedEffect(videoLocked) {
         if (videoLocked) lensPickerOpen = false
     }
+    LaunchedEffect(vendorActive) {
+        if (vendorActive) closeDrawers()
+    }
     // A drawer whose last page was moved away closes.
     LaunchedEffect(arrangement, videoLocked) {
         val edge = openEdge ?: return@LaunchedEffect
@@ -189,6 +200,9 @@ internal fun PhysicalCaptureLayout(
     BackHandler(panelVisible || lensPickerOpen || state.monitorPanelOpen || state.whiteBalancePanelOpen || state.aspectPanelOpen) {
         closeDrawers()
         dispatch(CloseTopBarPanels)
+    }
+    BackHandler(vendorActive) {
+        if (!videoLocked) vendorCallbacks.onExitMode()
     }
 
     val lookHistory = remember { LookHistory() }
@@ -315,13 +329,22 @@ internal fun PhysicalCaptureLayout(
 
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             // Minimal keeps the bar's height so the viewfinder never moves.
-            if (minimal) Spacer(Modifier.fillMaxWidth().height(CaptureDimens.TopBarHeight))
-            else CaptureTopBar(
-                state, dispatch, onOpenSettings, videoLocked = videoLocked,
-                onOpenMonitoring = { openViewfinderPanel(whiteBalance = false) },
-                onOpenAspect = { openAspectPanel() },
-                controlsEnabled = !panelVisible && !editing
-            )
+            when {
+                vendorActive -> CaptureTopBar(
+                    state, dispatch, onOpenSettings, videoLocked = videoLocked,
+                    onOpenMonitoring = {},
+                    onOpenAspect = {},
+                    controlsEnabled = !panelVisible && !editing,
+                    vendorOnly = true
+                )
+                minimal -> Spacer(Modifier.fillMaxWidth().height(CaptureDimens.TopBarHeight))
+                else -> CaptureTopBar(
+                    state, dispatch, onOpenSettings, videoLocked = videoLocked,
+                    onOpenMonitoring = { openViewfinderPanel(whiteBalance = false) },
+                    onOpenAspect = { openAspectPanel() },
+                    controlsEnabled = !panelVisible && !editing
+                )
+            }
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().background(Color.Black)) {
                 val contentPosition = Modifier.offset { IntOffset(0, bodyShift()) }
                 val bodySemantics = if (panelVisible && !editing) Modifier.semantics { hideFromAccessibility() } else Modifier
@@ -334,11 +357,12 @@ internal fun PhysicalCaptureLayout(
                         modifier = Modifier.viewfinderFrame(videoBleed, viewfinderWidth)
                             .align(Alignment.TopCenter)
                             .then(if (rowDrag.fromViewfinder) Modifier.zIndex(5f) else Modifier),
+                        vendorMode = vendorActive,
                         slotFrame = photoFrame,
                         quick = quick,
-                        showControls = arrangement.scrubbersOnViewfinder,
-                        controlsInTray = arrangement.scrubbersInTray,
-                        sliders = if (arrangement.slidersOnViewfinder) {
+                        showControls = !vendorActive && arrangement.scrubbersOnViewfinder,
+                        controlsInTray = !vendorActive && arrangement.scrubbersInTray,
+                        sliders = if (!vendorActive && arrangement.slidersOnViewfinder) {
                             {
                                 Box(Modifier.floatingRow(TrayRow.Controls, rowDrag, slotEditing != null, arrangement, onArrangement)) {
                                     ExposureSliders(
@@ -348,10 +372,10 @@ internal fun PhysicalCaptureLayout(
                                 }
                             }
                         } else null,
-                        lookStrip = if (arrangement.lookStrip && !minimal) {
+                        lookStrip = if (!vendorActive && arrangement.lookStrip && !minimal) {
                             { LookStrip(drawers) }
                         } else null,
-                        lenses = if (arrangement.lensesOnViewfinder) {
+                        lenses = if (!vendorActive && arrangement.lensesOnViewfinder) {
                             {
                                 Box(Modifier.floatingRow(TrayRow.Lenses, rowDrag, slotEditing != null, arrangement, onArrangement)) {
                                     CameraRowContent(
@@ -374,30 +398,35 @@ internal fun PhysicalCaptureLayout(
                             }
                         } else null,
                         lensesFirst = arrangement.trayOrder.indexOf(TrayRow.Lenses) < arrangement.trayOrder.indexOf(TrayRow.Controls),
-                        grips = slotEditing != null && arrangement.controlsOnViewfinder,
+                        grips = !vendorActive && slotEditing != null && arrangement.controlsOnViewfinder,
                         // With the sliders in the tray the scrubbers stay over the viewfinder, so there is nowhere to drag them.
                         scrubbersModifier = Modifier.floatingRow(TrayRow.Controls, rowDrag, slotEditing != null && arrangement.controlsOnViewfinder, arrangement, onArrangement),
                         onParamScrub = { rulers = it },
-                        onPullProgress = if (canOpenTop && !editing) ({ pullDistance = it }) else null,
-                        onPullDown = if (!panelVisible && !editing && canOpenTop) {
+                        onPullProgress = if (!vendorActive && canOpenTop && !editing) ({ pullDistance = it }) else null,
+                        onPullDown = if (!vendorActive && !panelVisible && !editing && canOpenTop) {
                             { openDrawer(DrawerEdge.Top) }
                         } else null,
-                        onSwipeUp = if (!panelVisible && !editing && canOpenBottom) {
+                        onSwipeUp = if (!vendorActive && !panelVisible && !editing && canOpenBottom) {
                             { openDrawer(DrawerEdge.Bottom) }
                         } else null
                     )
-                    if (isVideo && videoControls.recording) {
+                    if (vendorActive && vendorState.recording) {
+                        VendorRecordTimer(
+                            elapsedMs = vendorLive.elapsedMs,
+                            orientation = state.orientation,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                        )
+                    } else if (!vendorActive && isVideo && videoControls.recording) {
                         VideoRecordTimer(
                             status = videoControls.status,
                             dropped = videoControls.timing?.dropped,
                             orientation = state.orientation,
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
-                            showDropCount = false
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
                         )
                     }
                     // While a row from the tray is carried up, the bottom of the viewfinder shows where it can be dropped.
-                    val carrying = rowDrag.row != null && !rowDrag.fromViewfinder
-                    if (carrying || (slotEditing != null && arrangement.viewfinderRows.isEmpty())) {
+                    val carrying = !vendorActive && rowDrag.row != null && !rowDrag.fromViewfinder
+                    if (carrying || (!vendorActive && slotEditing != null && arrangement.viewfinderRows.isEmpty())) {
                         Box(Modifier.align(Alignment.TopCenter).size(photoFrame)) {
                             ViewfinderDropZone(carrying, rowDrag.overViewfinder, Modifier.align(Alignment.BottomCenter))
                         }
@@ -413,6 +442,9 @@ internal fun PhysicalCaptureLayout(
                             onOpenLensSettings = onOpenLensSettings,
                             videoControls = videoControls,
                             onToggleVideoRecording = onToggleVideoRecording,
+                            vendorActive = vendorActive,
+                            vendorState = vendorState,
+                            vendorCallbacks = vendorCallbacks,
                             selectedRulers = rulers,
                             lensPickerOpen = lensPickerOpen,
                             lensGroups = lensGroups,
@@ -508,9 +540,17 @@ internal fun PhysicalCaptureLayout(
                 Modifier.fillMaxWidth().height(CaptureDimens.MonitorHeight)
                     .background(Color.Black)
             ) {
-                if (isVideo && videoControls.recording) VideoTimingMonitor(videoControls, showAudioMeter = false)
+                if (vendorActive) VendorVideoMonitor(vendorLive.telemetry)
+                else if (isVideo && videoControls.recording) VideoTimingMonitor(videoControls, showAudioMeter = false)
                 else if (!minimal) monitor()
             }
+        }
+        if (vendorActive && vendorState.error != null) {
+            VendorErrorOverlay(
+                message = vendorState.error,
+                callbacks = vendorCallbacks,
+                modifier = Modifier.matchParentSize()
+            )
         }
     }
 }

@@ -43,6 +43,8 @@ internal fun CaptureViewfinder(
     dispatch: CaptureDispatch,
     preview: CapturePreview,
     modifier: Modifier,
+    /** Vendor video mode: same frame/background, only the live preview, no RAW focus/scope/swipe overlays. */
+    vendorMode: Boolean = false,
     /**
      * Top-centered frame for controls and modal palettes (the photo 3:4 frame).
      * Keeps their geometry identical across modes and video resolutions when
@@ -69,6 +71,18 @@ internal fun CaptureViewfinder(
     onPullDown: (() -> Unit)? = null,
     onSwipeUp: (() -> Unit)? = null
 ) {
+    if (vendorMode) {
+        Box(
+            modifier
+                .background(Color(0xFF263039))
+                .testTag(CaptureTestTags.VIEWFINDER)
+                .semantics { contentDescription = "Camera viewfinder" },
+            contentAlignment = Alignment.Center
+        ) {
+            preview.content(Modifier.matchParentSize())
+        }
+        return
+    }
     val haptics = LocalCaptureHaptics.current
     Box(
         modifier

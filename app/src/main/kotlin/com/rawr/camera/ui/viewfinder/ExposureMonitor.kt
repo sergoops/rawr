@@ -24,6 +24,12 @@ import com.rawr.camera.ui.CaptureDimens
 import com.rawr.camera.ui.CaptureMono
 import com.rawr.camera.ui.CaptureTestTags
 
+internal data class MonitorEntry(
+    val label: String,
+    val value: String,
+    val valueColor: Color = Color.White
+)
+
 @Composable
 internal fun ExposureMonitor(state: CaptureMonitorState) {
     val meterLabel = if (state.exposureMode == ExposureMode.Manual) "METER" else "EV"
@@ -46,6 +52,25 @@ internal fun ExposureMonitor(state: CaptureMonitorState) {
     val boost = state.sensitivityBoost
     val boostValue = boost?.let { "×%.2f".format(it / 100f) } ?: "—"
     val boostActive = boost != null && boost > 100
+    MonitorStrip(
+        listOf(
+            MonitorEntry("WB", wbValue),
+            MonitorEntry("SS", state.exposureApplied.shutter?.displayLabel ?: "—"),
+            MonitorEntry("ISO", state.exposureApplied.iso?.displayLabel ?: "—"),
+            MonitorEntry(meterLabel, state.exposureApplied.evOrMeter?.displayLabel ?: "—"),
+            MonitorEntry("FOC", focusValue),
+            MonitorEntry("FPS", fpsValue),
+            MonitorEntry(
+                "BST",
+                boostValue,
+                valueColor = if (boostActive) Color.White else Color.White.copy(alpha = .45f)
+            )
+        )
+    )
+}
+
+@Composable
+internal fun MonitorStrip(entries: List<MonitorEntry>) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -54,17 +79,7 @@ internal fun ExposureMonitor(state: CaptureMonitorState) {
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        MonitorMetric("WB", wbValue)
-        MonitorMetric("SS", state.exposureApplied.shutter?.displayLabel ?: "—")
-        MonitorMetric("ISO", state.exposureApplied.iso?.displayLabel ?: "—")
-        MonitorMetric(meterLabel, state.exposureApplied.evOrMeter?.displayLabel ?: "—")
-        MonitorMetric("FOC", focusValue)
-        MonitorMetric("FPS", fpsValue)
-        MonitorMetric(
-            "BST",
-            boostValue,
-            valueColor = if (boostActive) Color.White else Color.White.copy(alpha = .45f)
-        )
+        entries.forEach { MonitorMetric(it.label, it.value, it.valueColor) }
     }
 }
 
