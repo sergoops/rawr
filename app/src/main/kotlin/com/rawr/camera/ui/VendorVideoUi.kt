@@ -24,7 +24,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,6 +38,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rawr.camera.model.Orientation
 import com.rawr.camera.vendorvideo.VendorVideoUiState
 import java.util.Locale
@@ -66,40 +74,62 @@ internal fun VendorVideoPreview(
 ) {
     val currentVendor = rememberUpdatedState(vendor)
     val currentCallbacks = rememberUpdatedState(callbacks)
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            TextureView(context).apply {
-                val view = this
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                        android.util.Log.i("RawrVendorPreview", "AVAILABLE ${width}x$height rotation=${currentVendor.value.previewRotationDegrees}")
-                        currentCallbacks.value.onPreviewAvailable(surface)
-                        updatePreviewTransform(view, currentVendor.value.previewRotationDegrees, currentVendor.value.mirror)
-                    }
-
-                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-                        android.util.Log.i("RawrVendorPreview", "SIZE_CHANGED ${width}x$height rotation=${currentVendor.value.previewRotationDegrees}")
-                        updatePreviewTransform(view, currentVendor.value.previewRotationDegrees, currentVendor.value.mirror)
-                    }
-
-                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                        android.util.Log.i("RawrVendorPreview", "DESTROYED ${view.width}x${view.height}")
-                        currentCallbacks.value.onPreviewDestroyed()
-                        return true
-                    }
-
-                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var surfaceEpoch by remember { mutableIntStateOf(0) }
+    var recreateOnStart by remember { mutableStateOf(false) }
+    // TextureView resets its SurfaceTexture default buffer size to the view dimensions when it reattaches to a
+    // window after onStop. A new TextureView on the next start delivers onSurfaceTextureAvailable again, letting
+    // the controller set the 1920x1080 stream size before the vendor camera session is configured.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> recreateOnStart = true
+                Lifecycle.Event.ON_START -> if (recreateOnStart) {
+                    recreateOnStart = false
+                    surfaceEpoch++
                 }
-                addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                    updatePreviewTransform(view, currentVendor.value.previewRotationDegrees, currentVendor.value.mirror)
-                }
+                else -> Unit
             }
-        },
-        update = { view ->
-            updatePreviewTransform(view, vendor.previewRotationDegrees, vendor.mirror)
         }
-    )
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    key(surfaceEpoch) {
+        AndroidView(
+            modifier = modifier,
+            factory = { context ->
+                TextureView(context).apply {
+                    val view = this
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                            android.util.Log.i("RawrVendorPreview", "AVAILABLE ${width}x$height rotation=${currentVendor.value.previewRotationDegrees}")
+                            currentCallbacks.value.onPreviewAvailable(surface)
+                            updatePreviewTransform(view, currentVendor.value.previewRotationDegrees, currentVendor.value.mirror)
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                            android.util.Log.i("RawrVendorPreview", "SIZE_CHANGED ${width}x$height rotation=${currentVendor.value.previewRotationDegrees}")
+                            updatePreviewTransform(view, currentVendor.value.previewRotationDegrees, currentVendor.value.mirror)
+                        }
+
+                        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                            android.util.Log.i("RawrVendorPreview", "DESTROYED ${view.width}x${view.height}")
+                            currentCallbacks.value.onPreviewDestroyed()
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+                    }
+                    addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        updatePreviewTransform(view, currentVendor.value.previewRotationDegrees, currentVendor.value.mirror)
+                    }
+                }
+            },
+            update = { view ->
+                updatePreviewTransform(view, vendor.previewRotationDegrees, vendor.mirror)
+            }
+        )
+    }
     DisposableEffect(Unit) {
         onDispose { currentCallbacks.value.onPreviewDestroyed() }
     }

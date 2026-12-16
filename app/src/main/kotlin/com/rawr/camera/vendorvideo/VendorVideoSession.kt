@@ -494,8 +494,11 @@ class VendorVideoSession(
     }
 
     fun sensorRotationFor(displayRotationDegrees: Int): Int {
-        val sensor = config?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-        val facing = config?.get(CameraCharacteristics.LENS_FACING) ?: CameraCharacteristics.LENS_FACING_BACK
+        val characteristics = config ?: lens?.let { current ->
+            runCatching { manager?.getCameraCharacteristics(current.cameraId) }.getOrNull()?.also { config = it }
+        }
+        val sensor = characteristics?.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val facing = characteristics?.get(CameraCharacteristics.LENS_FACING) ?: CameraCharacteristics.LENS_FACING_BACK
         val normalized = ((displayRotationDegrees % 360) + 360) % 360
         return if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
             (sensor + normalized) % 360

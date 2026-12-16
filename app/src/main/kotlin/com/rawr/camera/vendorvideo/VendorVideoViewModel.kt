@@ -113,6 +113,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     private var encoderSlotKey: String? = null
     private val restarting = AtomicBoolean(false)
     private val pendingStarts = AtomicInteger(0)
+    private var cleanupJob: Job? = null
 
     private var recorder: NativeExternalRecorder? = null
     private var starting = false
@@ -208,27 +209,33 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         val old = session
-        session = null
         val surface = previewSurface
+        if (old == null && surface == null && previewTexture == null) return
+        session = null
         previewSurface = null
         previewTexture = null
         _state.value = _state.value.copy(telemetry = VendorVideoTelemetry(), busy = false, status = "")
-        cleanupScope.launch {
+        val previousCleanup = cleanupJob
+        val job = cleanupScope.launch {
+            previousCleanup?.join()
             runCatching { old?.close() }
             releaseEncoderSlot()
             surface?.let { runCatching { it.release() } }
+        }
+        cleanupJob = job
+        job.invokeOnCompletion {
+            viewModelScope.launch {
+                if (cleanupJob === job) cleanupJob = null
+                if (!hostStopped) startPreviewIfReady()
+            }
         }
     }
 
     fun onHostStart() {
         synchronized(startLock) { hostStopped = false }
         Log.i(TAG, "HOST_START texture=${previewTexture != null} surface=${previewSurface != null} rotation=${_state.value.previewRotationDegrees}")
-        if (previewSurface == null) previewTexture?.let {
-            // Reusing a TextureView's SurfaceTexture after a window detach: keep the stream at the profile
-            // mode size so the preview transform math stays valid.
-            it.setDefaultBufferSize(1920, 1080)
-            previewSurface = Surface(it)
-        }
+        // After onStop the view creates a fresh TextureView/SurfaceTexture on next start; wait for its surface
+        // callback instead of reusing a SurfaceTexture whose default buffer size TextureView reset on reattach.
         startPreviewIfReady()
     }
 
@@ -256,11 +263,14 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         pendingStartAwaitingSession = null
         val surface = previewSurface
         previewSurface = null
+        previewTexture = null
         _state.value = _state.value.copy(
             recording = false, busy = false, status = "", elapsedMs = 0L,
             telemetry = VendorVideoTelemetry()
         )
-        cleanupScope.launch {
+        val previousCleanup = cleanupJob
+        val job = cleanupScope.launch {
+            previousCleanup?.join()
             val waitDeadline = SystemClock.elapsedRealtime() + HOST_STOP_WAIT_MS
             while ((pendingStarts.get() > 0 || stopRecordingInProgress || restarting.get()) &&
                 SystemClock.elapsedRealtime() < waitDeadline) {
@@ -280,6 +290,13 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             runCatching { activeSession?.close() }
             releaseEncoderSlot()
             surface?.let { runCatching { it.release() } }
+        }
+        cleanupJob = job
+        job.invokeOnCompletion {
+            viewModelScope.launch {
+                if (cleanupJob === job) cleanupJob = null
+                if (!hostStopped) startPreviewIfReady()
+            }
         }
     }
 
@@ -454,6 +471,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun startPreviewIfReady() {
+        if (cleanupJob?.isActive == true) return
         val profile = profile ?: return
         val surface = previewSurface ?: return
         val lens = _state.value.lens ?: return
