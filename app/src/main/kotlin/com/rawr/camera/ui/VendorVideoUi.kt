@@ -73,15 +73,18 @@ internal fun VendorVideoPreview(
                 val view = this
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                        android.util.Log.i("RawrVendorPreview", "AVAILABLE ${width}x$height rotation=${currentVendor.value.previewRotationDegrees}")
                         currentCallbacks.value.onPreviewAvailable(surface)
                         updatePreviewTransform(view, currentVendor.value.previewRotationDegrees, currentVendor.value.mirror)
                     }
 
                     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                        android.util.Log.i("RawrVendorPreview", "SIZE_CHANGED ${width}x$height rotation=${currentVendor.value.previewRotationDegrees}")
                         updatePreviewTransform(view, currentVendor.value.previewRotationDegrees, currentVendor.value.mirror)
                     }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                        android.util.Log.i("RawrVendorPreview", "DESTROYED ${view.width}x${view.height}")
                         currentCallbacks.value.onPreviewDestroyed()
                         return true
                     }
@@ -106,8 +109,14 @@ private fun updatePreviewTransform(view: TextureView, rotationDegrees: Int, mirr
     val width = view.width
     val height = view.height
     if (width <= 0 || height <= 0) return
+    val signature = "${width}x${height} rot=$rotationDegrees mirror=$mirror"
+    if (signature != lastPreviewTransformSignature) {
+        lastPreviewTransformSignature = signature
+        android.util.Log.i("RawrVendorPreview", "TRANSFORM $signature")
+    }
     view.setTransform(previewTransform(width, height, rotationDegrees, mirror))
 }
+private var lastPreviewTransformSignature = ""
 
 /** Center-crop preview transform for a 1920x1080 TextureView buffer with display rotation and front mirror. */
 private fun previewTransform(viewWidth: Int, viewHeight: Int, rotationDegrees: Int, mirror: Boolean): Matrix {

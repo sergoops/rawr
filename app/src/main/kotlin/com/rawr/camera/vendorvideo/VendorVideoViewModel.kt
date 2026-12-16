@@ -173,6 +173,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onPreviewAvailable(texture: SurfaceTexture) {
+        Log.i(TAG, "PREVIEW_AVAILABLE display=$displayRotationDegrees rotation=${_state.value.previewRotationDegrees}")
         previewTexture = texture
         texture.setDefaultBufferSize(1920, 1080)
         previewSurface?.let { runCatching { it.release() } }
@@ -181,6 +182,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun onPreviewDestroyed() {
+        Log.i(TAG, "PREVIEW_DESTROYED session=${session != null} surface=${previewSurface != null}")
         closeSession()
         previewSurface?.let { runCatching { it.release() } }
         previewSurface = null
@@ -189,7 +191,13 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onHostStart() {
         synchronized(startLock) { hostStopped = false }
-        if (previewSurface == null) previewTexture?.let { previewSurface = Surface(it) }
+        Log.i(TAG, "HOST_START texture=${previewTexture != null} surface=${previewSurface != null} rotation=${_state.value.previewRotationDegrees}")
+        if (previewSurface == null) previewTexture?.let {
+            // Reusing a TextureView's SurfaceTexture after a window detach: keep the stream at the profile
+            // mode size so the preview transform math stays valid.
+            it.setDefaultBufferSize(1920, 1080)
+            previewSurface = Surface(it)
+        }
         startPreviewIfReady()
     }
 
@@ -198,6 +206,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
      * pending MediaStore item behind. Camera teardown and MP4 finalization run on an IO scope so onStop does not ANR.
      */
     fun onHostStop() {
+        Log.i(TAG, "HOST_STOP session=${session != null} recorder=${recorder != null} rotation=${_state.value.previewRotationDegrees}")
         val pendingRecorder = synchronized(startLock) {
             hostStopped = true
             startGeneration++
@@ -234,6 +243,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun updateDisplayRotation(degrees: Int) {
+        Log.i(TAG, "UPDATE_DISPLAY_ROTATION $displayRotationDegrees -> $degrees session=${session != null}")
         displayRotationDegrees = degrees
         refreshRotation()
     }
@@ -351,6 +361,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         val mode = _state.value.mode ?: return
         if (!cameraGranted || hostStopped || session != null) return
         if (starting || stopping || _state.value.recording) return
+        Log.i(TAG, "OPEN_PREVIEW display=$displayRotationDegrees rotation=${_state.value.previewRotationDegrees} lens=${lens.id} mode=${mode.id}")
         _state.value = _state.value.copy(busy = true, status = "Opening camera", error = errorAfterPreviewReady)
         val created = VendorVideoSession(
             context = context,
@@ -363,6 +374,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         )
         session = created
         created.openPreview(surface, lens, mode)
+        refreshRotation()
     }
 
     private fun closeSession() {
@@ -372,12 +384,17 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun refreshRotation() {
-        val session = session
-        val rotation = session?.sensorRotationFor(displayRotationDegrees) ?: 0
+        val session = session ?: return
+        val rotation = session.sensorRotationFor(displayRotationDegrees)
+        val previous = _state.value.previewRotationDegrees
+        if (rotation != previous) {
+            Log.i(TAG, "PREVIEW_ROTATION $previous -> $rotation session=true display=$displayRotationDegrees")
+        }
         _state.value = _state.value.copy(previewRotationDegrees = rotation)
     }
 
     private fun onSessionReady() {
+        Log.i(TAG, "SESSION_READY starting=$starting rotation=${_state.value.previewRotationDegrees} display=$displayRotationDegrees")
         refreshRotation()
         if (starting) {
             starting = false
@@ -748,6 +765,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private companion object {
+        const val TAG = "RawrVendorVideo"
         // Upper bound for waiting until the encoder has drained every camera frame captured before the stop tap.
         const val STOP_DRAIN_MAX_MS = 2000L
         const val KEY_LENS = "vendor.lens"

@@ -4,8 +4,11 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
@@ -45,6 +48,16 @@ class MainActivity : ComponentActivity() {
     private val captureViewModel: CaptureViewModel by viewModels()
     private val vendorVideoViewModel: VendorVideoViewModel by viewModels()
     private var vendorMode by androidx.compose.runtime.mutableStateOf(false)
+    private var displayListenerRegistered = false
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (vendorMode && displayId == display?.displayId) {
+                vendorVideoViewModel.updateDisplayRotation(currentDisplayRotationDegrees())
+            }
+        }
+    }
     private var started = false
     private var startGeneration = 0L
     private var diagnosticCapturePending = false
@@ -390,6 +403,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Opened as Android's camera (CameraIntentActivity): Photo, or Video for the video camera action.
         CameraIntentRequest.take()?.let { captureViewModel.controller.dispatch(com.rawr.camera.architecture.SetCaptureMode(it)) }
+        if (!displayListenerRegistered) {
+            getSystemService(DisplayManager::class.java)
+                .registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+            displayListenerRegistered = true
+        }
         if (vendorMode) vendorVideoViewModel.updateDisplayRotation(currentDisplayRotationDegrees())
         captureViewModel.foreground.resume(this)
         captureViewModel.setUiPresentationActive(true)
@@ -406,6 +424,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        if (displayListenerRegistered) {
+            getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
+            displayListenerRegistered = false
+        }
         captureViewModel.setUiPresentationActive(false)
         captureViewModel.foreground.pause(this)
         super.onPause()
