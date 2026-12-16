@@ -61,7 +61,6 @@
             { "tag": "vivo.control.session.uiSwitch_state", "type": "int32", "values": [16] },
             { "tag": "vivo.control.seamlesscontrol", "type": "int32", "values": [2] },
             { "tag": "vivo.control.session.seamlesscontrol", "type": "int32", "values": [2] },
-            { "tag": "vivo.control.videoCaptureEnable", "type": "int32", "values": [1] },
             { "tag": "vivo.control.lotAlgo.enable", "type": "int32", "values": [1] },
             { "tag": "vivo.control.twoPassNRSupport", "type": "int32", "values": [1] },
             { "tag": "vivo.control.distortion_correction", "type": "int32", "values": [1] },

@@ -26,8 +26,8 @@ import kotlinx.coroutines.withContext
 /**
  * Camera2 driver for the vendor video mode. The idle preview session is public Camera2 (TEMPLATE_PREVIEW, no gate);
  * recording switches the same camera device to a vendor session: gate, vendor session/request keys, preview +
- * encoder (+ optional snapshot) outputs and TEMPLATE_RECORD. Gate is released as soon as the vendor session is
- * configured, or on any failure/close.
+ * encoder (+ optional snapshot) outputs and TEMPLATE_RECORD. The gate stays held for the whole vendor session and is
+ * released on stop, failure or close.
  */
 class VendorVideoSession(
     private val context: Context,
@@ -51,12 +51,13 @@ class VendorVideoSession(
     private var renderView: Surface? = null
     private var lens: VendorVideoLens? = null
     private var mode: VendorVideoMode? = null
-    private var generation = 0
-    private var closed = false
-    private var gateHeld = false
-    private var recording = false
+    @Volatile private var generation = 0
+    @Volatile private var closed = false
+    @Volatile private var gateHeld = false
+    @Volatile private var recording = false
     private var config: CameraCharacteristics? = null
     private var openRetries = 0
+    private var idleRetries = 0
     private val failedKeys = mutableSetOf<String>()
 
     fun previewSize(mode: VendorVideoMode): Pair<Int, Int> = mode.width to mode.height
@@ -131,9 +132,10 @@ class VendorVideoSession(
         }
     }
 
-    private fun startIdlePreview() {
+    private fun startIdlePreview(isRetry: Boolean = false) {
         val camera = camera ?: return
         val surface = previewSurface ?: return
+        if (!isRetry) idleRetries = 0
         val token = ++generation
         vendorSession?.let { runCatching { it.close() } }
         vendorSession = null
@@ -163,14 +165,27 @@ class VendorVideoSession(
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
-                        if (!closed && token == generation) onError("Preview session configuration failed")
+                        if (!closed && token == generation) scheduleIdleRetry(token)
                     }
                 }
             )
             camera.createCaptureSession(sessionConfig)
         } catch (error: Throwable) {
-            onError("Preview session failed: ${error.message}")
+            if (!closed && token == generation) scheduleIdleRetry(token)
+            else Log.w(TAG, "Preview session failed: ${error.message}")
         }
+    }
+
+    private fun scheduleIdleRetry(token: Int) {
+        if (closed || token != generation) return
+        if (idleRetries >= IDLE_RETRY_COUNT) {
+            onError("Preview session configuration failed")
+            return
+        }
+        idleRetries++
+        mainHandler.postDelayed({
+            if (!closed && token == generation) startIdlePreview(isRetry = true)
+        }, IDLE_RETRY_DELAY_MS)
     }
 
     /**
@@ -237,7 +252,7 @@ class VendorVideoSession(
                             val request = buildVendorRequest(camera, session, family, mode, lens)
                             session.setRepeatingRequest(request, null, mainHandler)
                             recording = true
-                            releaseGate()
+                            // The vendor gate stays held until stopVendorSession/close (profile gate.hold == closed).
                             onState("recording")
                             onReady()
                         } catch (error: Throwable) {
@@ -298,37 +313,37 @@ class VendorVideoSession(
     }
 
     private fun applyPublicSettings(builder: CaptureRequest.Builder, family: VendorVideoFamily) {
-        val chars = config ?: return
         if (family.videoStabilization != "default") {
             val value = if (family.videoStabilization == "on") CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
             else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-            val supported = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
-            if (supported != null && supported.contains(value)) builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, value)
-            else logKeyFailure("android.control.videoStabilizationMode", "request", "unsupported")
+            try {
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, value)
+            } catch (error: Throwable) {
+                logKeyFailure("android.control.videoStabilizationMode", "request", error.message ?: "unsupported")
+            }
         }
         if (family.opticalStabilization != "default") {
             val value = if (family.opticalStabilization == "on") CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
             else CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF
-            val supported = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-            if (supported != null && supported.contains(value)) builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, value)
-            else logKeyFailure("android.lens.opticalStabilizationMode", "request", "unsupported")
+            try {
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, value)
+            } catch (error: Throwable) {
+                logKeyFailure("android.lens.opticalStabilizationMode", "request", error.message ?: "unsupported")
+            }
         }
     }
 
     private fun applyAeFpsRange(builder: CaptureRequest.Builder, mode: VendorVideoMode, family: VendorVideoFamily) {
-        val chars = config ?: return
-        val available = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return
-        val exact = android.util.Range(mode.fps * 1000, mode.fps * 1000)
-        val chosen = if (available.contains(exact)) exact else {
-            if (family.aeFpsRange == "exact") {
-                throw IllegalStateException("Exact ${mode.fps} fps range is unavailable")
-            }
-            val floor = minOf(mode.fps, 30) * 1000
-            available.filter { it.lower <= floor && it.upper >= floor }.maxByOrNull { it.lower }
-                ?: available.filter { it.upper <= mode.fps * 1000 }.maxByOrNull { it.upper }
-                ?: available.first()
+        // Camera2 target FPS ranges use plain frames per second (e.g. [60, 60]), not millihertz.
+        val exact = android.util.Range(mode.fps, mode.fps)
+        val applied = runCatching { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, exact) }
+        if (applied.isSuccess) return
+        if (family.aeFpsRange == "exact") {
+            throw IllegalStateException("Exact ${mode.fps} fps range is unavailable", applied.exceptionOrNull())
         }
-        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, chosen)
+        val fallback = android.util.Range(minOf(mode.fps, 30), mode.fps)
+        runCatching { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fallback) }
+            .getOrElse { throw IllegalStateException("${mode.fps} fps range is unavailable", it) }
     }
 
     private fun applyKey(builder: CaptureRequest.Builder, key: VendorVideoKey, stage: String): Boolean {
@@ -367,20 +382,27 @@ class VendorVideoSession(
             .onFailure { Log.w(TAG, "Vendor gate release failed", it) }
     }
 
-    /** Closes the vendor recording session (stopping camera frames into the encoder) and returns to idle preview. */
-    fun stopVendorSession(resumePreview: Boolean = true) {
+    /** Closes the vendor recording session (stopping camera frames into the encoder) and releases the gate. */
+    fun stopVendorSession() {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         generation++
         recording = false
-        vendorSession?.let { session ->
-            runCatching { session.stopRepeating() }
-            runCatching { session.close() }
-        }
+        val session = vendorSession
         vendorSession = null
+        runCatching { session?.stopRepeating() }
+        val stoppedAt = android.os.SystemClock.elapsedRealtime()
+        runCatching { session?.close() }
+        val closedAt = android.os.SystemClock.elapsedRealtime()
         snapshotReader?.let { runCatching { it.close() } }
         snapshotReader = null
         releaseGate()
+        val gateAt = android.os.SystemClock.elapsedRealtime()
         encoderSurface = null
-        if (resumePreview && !closed && camera != null) startIdlePreview()
+        Log.i(
+            TAG,
+            "VENDOR_VIDEO_SESSION_STOP stopMs=${stoppedAt - startedAt} closeMs=${closedAt - stoppedAt} " +
+                "gateMs=${gateAt - closedAt} totalMs=${android.os.SystemClock.elapsedRealtime() - startedAt}"
+        )
     }
 
     fun close() {
@@ -417,5 +439,7 @@ class VendorVideoSession(
 
     companion object {
         const val TAG = "RawrVendorVideo"
+        private const val IDLE_RETRY_COUNT = 8
+        private const val IDLE_RETRY_DELAY_MS = 250L
     }
 }

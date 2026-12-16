@@ -34,11 +34,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +58,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.ViewModelProvider
+import com.rawr.camera.ui.CaptureTheme
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -92,7 +91,7 @@ class VendorVideoActivity : ComponentActivity() {
         }
         viewModel.updateDisplayRotation(currentRotationDegrees())
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            CaptureTheme {
                 VendorVideoScreen(
                     viewModel = viewModel,
                     rotationDegrees = ::currentRotationDegrees,

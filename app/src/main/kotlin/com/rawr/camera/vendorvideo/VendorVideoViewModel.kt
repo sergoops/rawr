@@ -8,6 +8,7 @@ import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
+import android.util.Log
 import android.view.Surface
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -203,7 +204,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         starting = false
         stopping = false
         pendingStart = null
-        runCatching { activeSession?.stopVendorSession(resumePreview = false) }
+        runCatching { activeSession?.stopVendorSession() }
         if (activeRecorder != null) {
             runBlocking(Dispatchers.IO) {
                 runCatching { finishRecorder(activeRecorder, publish = true) }
@@ -622,24 +623,40 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         stopping = true
         val rec = recorder
         recorder = null
+        val activeSession = session
         _state.value = _state.value.copy(recording = false, busy = true, status = "Stopping")
-        session?.stopVendorSession(resumePreview = true)
         viewModelScope.launch {
-            val result = if (rec != null) withContext(NonCancellable + Dispatchers.IO) {
-                finishRecorder(rec, publish = true)
-            } else Result.success(Unit)
+            val result = withContext(NonCancellable + Dispatchers.IO) {
+                val startedAt = SystemClock.elapsedRealtime()
+                // Stop the encoder first so the clip ends at the button press; camera session teardown may block.
+                val finished = if (rec != null) finishRecorder(rec, publish = true) else Result.success(Unit)
+                val finishedAt = SystemClock.elapsedRealtime()
+                runCatching { activeSession?.stopVendorSession() }
+                val stoppedAt = SystemClock.elapsedRealtime()
+                runCatching { activeSession?.close() }
+                Log.i(
+                    "RawrVendorVideo",
+                    "VENDOR_VIDEO_STOP finishMs=${finishedAt - startedAt} sessionMs=${stoppedAt - finishedAt} " +
+                        "closeMs=${SystemClock.elapsedRealtime() - stoppedAt}"
+                )
+                finished
+            }
             stopping = false
             stopRecordingInProgress = false
-            result.onSuccess {
+            if (hostStopped) return@launch
+            val restartPreview = activeSession != null && session === activeSession
+            if (restartPreview) session = null
+            val error = result.exceptionOrNull()?.let { "Recording failed: ${it.message ?: "could not finalize file"}" }
+            if (error == null) {
+                errorAfterPreviewReady = null
                 _state.value = _state.value.copy(
                     busy = false, status = "", error = null, elapsedMs = 0L, savedMessage = "Saved to gallery"
                 )
-            }.onFailure { error ->
-                _state.value = _state.value.copy(
-                    busy = false, status = "", elapsedMs = 0L,
-                    error = "Recording failed: ${error.message ?: "could not finalize file"}"
-                )
+            } else {
+                errorAfterPreviewReady = error
+                _state.value = _state.value.copy(busy = false, status = "", elapsedMs = 0L, error = error)
             }
+            if (restartPreview) restartPreview()
         }
     }
 
@@ -651,17 +668,25 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         stopping = true
         val rec = recorder
         recorder = null
+        val activeSession = session
         _state.value = _state.value.copy(recording = false, busy = true, status = "Stopping")
-        session?.stopVendorSession(resumePreview = true)
         viewModelScope.launch {
-            if (rec != null) {
-                withContext(NonCancellable + Dispatchers.IO) { runCatching { finishRecorder(rec, publish = false) } }
+            withContext(NonCancellable + Dispatchers.IO) {
+                if (rec != null) runCatching { finishRecorder(rec, publish = false) }
+                runCatching { activeSession?.stopVendorSession() }
+                runCatching { activeSession?.close() }
             }
             stopping = false
             stopRecordingInProgress = false
+            if (hostStopped) return@launch
+            val restartPreview = activeSession != null && session === activeSession
+            if (restartPreview) session = null
+            val error = "Recording failed: $message"
+            errorAfterPreviewReady = error
             _state.value = _state.value.copy(
-                busy = false, status = "", elapsedMs = 0L, error = "Recording failed: $message"
+                busy = false, status = "", elapsedMs = 0L, error = error
             )
+            if (restartPreview) restartPreview()
         }
     }
 
