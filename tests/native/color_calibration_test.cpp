@@ -167,5 +167,36 @@ int main() {
     const auto f2 = deriveFrameColorTransform(wide, PreviewColorMode::Forward2);
     assert(f1.source == "FORWARD_MATRIX1_POST_WB_DIAGNOSTIC");
     assert(f2.source == "FORWARD_MATRIX2_POST_WB_DIAGNOSTIC");
+
+    // DEF-003: singular Camera2 colour matrices fall back to an invertible
+    // identity transform with an explicit source instead of reaching render
+    // stages as a degenerate matrix.
+    {
+        auto result = wideFixture();
+        result.colorCorrectionTransform = matrix({1, 0, 0, 2, 0, 0, 0, 1, 1});
+        const auto state = deriveFrameColorTransform(result, PreviewColorMode::Result);
+        assert(state.source == "COLOR_CORRECTION_TRANSFORM_RESULT_DIAGNOSTIC_SINGULAR_FALLBACK");
+        assert(math::inverse(state.cameraToLinearSrgbRowMajor).has_value());
+        const auto identity = math::identity3();
+        for (size_t i = 0; i < 9; ++i) assert(near(state.cameraToLinearSrgbRowMajor[i], identity[i], 1e-6f));
+    }
+    {
+        auto singularEndpoint = wideFixture();
+        auto singularContext =
+            std::make_shared<rawrcam::metadata::CameraContextMetadata>(*singularEndpoint.cameraContext);
+        const auto rank2 = matrix({1, 0, 0, 0, 1, 0, 0, 0, 0});
+        singularContext->color.forwardMatrix1 = rank2;
+        singularEndpoint.cameraContext = singularContext;
+        const auto diag = deriveFrameColorTransform(singularEndpoint, PreviewColorMode::Forward1);
+        assert(diag.source == "FORWARD_MATRIX1_POST_WB_DIAGNOSTIC_SINGULAR_FALLBACK");
+        assert(math::inverse(diag.cameraToLinearSrgbRowMajor).has_value());
+        singularContext->color.forwardMatrix2 = rank2;
+        const auto autoState = deriveFrameColorTransform(singularEndpoint, PreviewColorMode::Auto);
+        assert(autoState.source == "FORWARD_MATRIX1_POST_WB_FALLBACK_SINGULAR_FALLBACK");
+        assert(math::inverse(autoState.cameraToLinearSrgbRowMajor).has_value());
+        const auto diag2 = deriveFrameColorTransform(singularEndpoint, PreviewColorMode::Forward2);
+        assert(diag2.source == "FORWARD_MATRIX2_POST_WB_DIAGNOSTIC_SINGULAR_FALLBACK");
+    }
     return 0;
 }
+

@@ -336,7 +336,7 @@ void SwapchainRenderer::createPipeline() {
     pipelineInfo.layout = pipelineLayout_;
     pipelineInfo.renderPass = renderPass_;
     const VkResult pipelineResult =
-        vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline_);
+        vkCreateGraphicsPipelines(device_, context_->pipelineCache(), 1, &pipelineInfo, nullptr, &pipeline_);
     vkDestroyShaderModule(device_, vertex, nullptr);
     vkDestroyShaderModule(device_, fragment, nullptr);
     vkCheck(pipelineResult, "presentation pipeline");
