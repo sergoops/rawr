@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -65,12 +64,10 @@ data class VendorVideoUiState(
     val recording: Boolean = false,
     val busy: Boolean = false,
     val status: String = "",
-    val elapsedMs: Long = 0L,
     val error: String? = null,
     val previewRotationDegrees: Int = 0,
     val mirror: Boolean = false,
-    val cameraGranted: Boolean = false,
-    val telemetry: VendorVideoTelemetry = VendorVideoTelemetry()
+    val cameraGranted: Boolean = false
 )
 
 /**
@@ -90,8 +87,11 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _state = MutableStateFlow(VendorVideoUiState(profileAvailable = profile != null))
     val state: StateFlow<VendorVideoUiState> = _state.asStateFlow()
+    private val _telemetry = MutableStateFlow(VendorVideoTelemetry())
+    val telemetry: StateFlow<VendorVideoTelemetry> = _telemetry.asStateFlow()
+    private val _elapsedMs = MutableStateFlow(0L)
+    val elapsedMs: StateFlow<Long> = _elapsedMs.asStateFlow()
 
-    private var previewTexture: SurfaceTexture? = null
     private var previewSurface: Surface? = null
     private var session: VendorVideoSession? = null
     @Volatile private var hostStopped = true
@@ -192,35 +192,28 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         startPreviewIfReady()
     }
 
-    fun onPreviewAvailable(texture: SurfaceTexture) {
-        Log.i(TAG, "PREVIEW_AVAILABLE display=$displayRotationDegrees rotation=${_state.value.previewRotationDegrees}")
-        previewTexture = texture
-        texture.setDefaultBufferSize(1920, 1080)
-        previewSurface?.let { runCatching { it.release() } }
-        previewSurface = Surface(texture)
+    fun onPreviewAvailable(surface: Surface) {
+        Log.i(TAG, "PREVIEW_AVAILABLE display=$displayRotationDegrees")
+        previewSurface = surface
         startPreviewIfReady()
     }
 
     fun onPreviewDestroyed() {
         Log.i(TAG, "PREVIEW_DESTROYED session=${session != null} surface=${previewSurface != null}")
+        previewSurface = null
         if (_state.value.recording || recorder != null || starting || stopping) {
-            previewTexture = null
             onHostStop()
             return
         }
-        val old = session
-        val surface = previewSurface
-        if (old == null && surface == null && previewTexture == null) return
+        val old = session ?: return
         session = null
-        previewSurface = null
-        previewTexture = null
-        _state.value = _state.value.copy(telemetry = VendorVideoTelemetry(), busy = false, status = "")
+        _telemetry.value = VendorVideoTelemetry()
+        _state.value = _state.value.copy(busy = false, status = "")
         val previousCleanup = cleanupJob
         val job = cleanupScope.launch {
             previousCleanup?.join()
-            runCatching { old?.close() }
+            runCatching { old.close() }
             releaseEncoderSlot()
-            surface?.let { runCatching { it.release() } }
         }
         cleanupJob = job
         job.invokeOnCompletion {
@@ -233,9 +226,8 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onHostStart() {
         synchronized(startLock) { hostStopped = false }
-        Log.i(TAG, "HOST_START texture=${previewTexture != null} surface=${previewSurface != null} rotation=${_state.value.previewRotationDegrees}")
-        // After onStop the view creates a fresh TextureView/SurfaceTexture on next start; wait for its surface
-        // callback instead of reusing a SurfaceTexture whose default buffer size TextureView reset on reattach.
+        Log.i(TAG, "HOST_START surface=${previewSurface != null} rotation=${_state.value.previewRotationDegrees}")
+        // SurfaceView owns its Surface; if it survived onStop, reuse it, otherwise wait for its callback.
         startPreviewIfReady()
     }
 
@@ -261,13 +253,9 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         stopping = false
         pendingStart = null
         pendingStartAwaitingSession = null
-        val surface = previewSurface
-        previewSurface = null
-        previewTexture = null
-        _state.value = _state.value.copy(
-            recording = false, busy = false, status = "", elapsedMs = 0L,
-            telemetry = VendorVideoTelemetry()
-        )
+        _elapsedMs.value = 0L
+        _telemetry.value = VendorVideoTelemetry()
+        _state.value = _state.value.copy(recording = false, busy = false, status = "")
         val previousCleanup = cleanupJob
         val job = cleanupScope.launch {
             previousCleanup?.join()
@@ -289,7 +277,6 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             if (leftover != null) runCatching { finishRecorder(leftover, publish = false) }
             runCatching { activeSession?.close() }
             releaseEncoderSlot()
-            surface?.let { runCatching { it.release() } }
         }
         cleanupJob = job
         job.invokeOnCompletion {
@@ -403,7 +390,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         val old = session
         session = null
         pendingStartAwaitingSession = null
-        _state.value = _state.value.copy(telemetry = VendorVideoTelemetry())
+        _telemetry.value = VendorVideoTelemetry()
         cleanupScope.launch {
             try {
                 runCatching { old?.close() }
@@ -425,7 +412,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         stopRecordingInProgress = false
         errorAfterPreviewReady = message
         _state.value = _state.value.copy(
-            busy = false, recording = false, status = "", elapsedMs = 0L, error = message
+            busy = false, recording = false, status = "", error = message
         )
         restartPreview()
     }
@@ -503,7 +490,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             onReady = { if (session === ref.get()) onSessionReady() },
             onError = { message -> if (session === ref.get()) onSessionError(message) },
             onTelemetry = { telemetry ->
-                if (session === ref.get()) _state.value = _state.value.copy(telemetry = telemetry)
+                if (session === ref.get()) _telemetry.value = telemetry
             }
         )
         ref.set(created)
@@ -549,7 +536,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             session = null
             starting = false
             pendingStartAwaitingSession = null
-            _state.value = _state.value.copy(telemetry = VendorVideoTelemetry())
+            _telemetry.value = VendorVideoTelemetry()
             cleanupScope.launch {
                 if (rec != null) runCatching { finishRecorder(rec, publish = false) }
                 runCatching { failedSession?.close() }
@@ -562,7 +549,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
                     } else {
                         errorAfterPreviewReady = message
                         _state.value = _state.value.copy(
-                            busy = false, status = "", recording = false, elapsedMs = 0L, error = message
+                            busy = false, status = "", recording = false, error = message
                         )
                         restartPreview()
                     }
@@ -578,9 +565,8 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         pendingStart = null
         pendingStartAwaitingSession = null
         errorAfterPreviewReady = null
-        _state.value = _state.value.copy(
-            busy = false, status = "", error = message, telemetry = VendorVideoTelemetry()
-        )
+        _telemetry.value = VendorVideoTelemetry()
+        _state.value = _state.value.copy(busy = false, status = "", error = message)
         cleanupScope.launch {
             runCatching { failedSession?.close() }
             releaseEncoderSlot()
@@ -647,7 +633,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         stopping = false
         stopRecordingInProgress = false
         _state.value = _state.value.copy(
-            busy = true, status = "Preparing ${mode.label}", error = null, recording = false, elapsedMs = 0L
+            busy = true, status = "Preparing ${mode.label}", error = null, recording = false
         )
         restartPreview()
     }
@@ -680,7 +666,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         starting = true
         stopRecordingInProgress = false
         _state.value = _state.value.copy(
-            busy = true, status = "Starting ${mode.label}", error = null, recording = false, elapsedMs = 0L
+            busy = true, status = "Starting ${mode.label}", error = null, recording = false
         )
         pendingStart = PendingStart(pending.chain, index, pending.rotationDegrees, pending.lastError)
         val generation = synchronized(startLock) { ++startGeneration }
@@ -750,8 +736,9 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
                     pendingStartAwaitingSession = null
                     startedAtMs = SystemClock.elapsedRealtime()
                     _state.value = _state.value.copy(
-                        recording = true, busy = false, status = "", error = null, elapsedMs = 0L
+                        recording = true, busy = false, status = "", error = null
                     )
+                    _elapsedMs.value = 0L
                     startTimer()
                 }
             } finally {
@@ -918,6 +905,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         stopRecordingInProgress = true
         timerJob?.cancel()
         timerJob = null
+        _elapsedMs.value = 0L
         stopping = true
         val rec = recorder
         recorder = null
@@ -964,19 +952,19 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
                 if (error == null) {
                     errorAfterPreviewReady = null
                     _state.value = _state.value.copy(
-                        busy = false, status = "", error = null, elapsedMs = 0L
+                        busy = false, status = "", error = null
                     )
                 } else {
                     errorAfterPreviewReady = error
                     _state.value = _state.value.copy(
-                        busy = false, status = "", elapsedMs = 0L, error = error
+                        busy = false, status = "", error = error
                     )
                 }
             } else {
                 if (session === activeSession) session = null
                 errorAfterPreviewReady = error
                 _state.value = _state.value.copy(
-                    busy = false, status = "", elapsedMs = 0L, error = error
+                    busy = false, status = "", error = error
                 )
                 restartPreview()
             }
@@ -988,6 +976,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         stopRecordingInProgress = true
         timerJob?.cancel()
         timerJob = null
+        _elapsedMs.value = 0L
         stopping = true
         val rec = recorder
         recorder = null
@@ -1005,7 +994,7 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
             val error = "Recording failed: $message"
             errorAfterPreviewReady = error
             _state.value = _state.value.copy(
-                busy = false, status = "", elapsedMs = 0L, error = error
+                busy = false, status = "", error = error
             )
             restartPreview()
         }
@@ -1015,9 +1004,8 @@ class VendorVideoViewModel(application: Application) : AndroidViewModel(applicat
         timerJob?.cancel()
         timerJob = viewModelScope.launch {
             while (isActive) {
-                val elapsed = SystemClock.elapsedRealtime() - startedAtMs
-                _state.value = _state.value.copy(elapsedMs = elapsed)
-                delay(200L)
+                delay(1_000L)
+                _elapsedMs.value = SystemClock.elapsedRealtime() - startedAtMs
             }
         }
     }

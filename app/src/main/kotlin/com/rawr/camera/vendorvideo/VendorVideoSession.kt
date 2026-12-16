@@ -14,6 +14,7 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
@@ -52,6 +53,9 @@ class VendorVideoSession(
     private val manager = context.getSystemService(CameraManager::class.java)
     private val mainExecutor = ContextCompat.getMainExecutor(context)
     private val mainHandler = Handler(Looper.getMainLooper())
+    // Capture results run here, never on the UI thread; telemetry is forwarded at most 10 times per second.
+    private val telemetryThread = HandlerThread("VendorTelemetry").apply { start() }
+    private val telemetryHandler = Handler(telemetryThread.looper)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val closed = AtomicBoolean(false)
@@ -220,7 +224,7 @@ class VendorVideoSession(
                     vendorSession = session
                     try {
                         val request = buildRequest(CameraDevice.TEMPLATE_PREVIEW, includeEncoder = false, tag = null)
-                        session.setRepeatingRequest(request, captureCallback, mainHandler)
+                        session.setRepeatingRequest(request, captureCallback, telemetryHandler)
                         onState("preview")
                         onReady()
                     } catch (error: Throwable) {
@@ -294,7 +298,7 @@ class VendorVideoSession(
         }
         return try {
             val request = buildRequest(CameraDevice.TEMPLATE_RECORD, includeEncoder = true, tag = null)
-            session.setRepeatingRequest(request, captureCallback, mainHandler)
+            session.setRepeatingRequest(request, captureCallback, telemetryHandler)
             recording.set(true)
             onState("recording")
             true
@@ -326,7 +330,7 @@ class VendorVideoSession(
                 // Flush queued recording requests before removing the encoder target; without this the vendor
                 // HAL can stall the first preview-only request in CUSTOM operation modes (4k60/1080p60).
                 runCatching { session.abortCaptures() }
-                session.setRepeatingRequest(request, captureCallback, mainHandler)
+                session.setRepeatingRequest(request, captureCallback, telemetryHandler)
             } catch (error: Throwable) {
                 Log.w(TAG, "VENDOR_VIDEO_PREVIEW_ONLY_FAILED error=${error.message}")
                 latch.countDown()
@@ -489,6 +493,7 @@ class VendorVideoSession(
                 }
             }
             releaseGate()
+            telemetryThread.quitSafely()
             Log.i(TAG, "VENDOR_VIDEO_SESSION_CLOSED totalMs=${SystemClock.elapsedRealtime() - startedAt}")
         }
     }
@@ -509,7 +514,7 @@ class VendorVideoSession(
 
     private companion object {
         const val TAG = "RawrVendorVideo"
-        const val TELEMETRY_INTERVAL_MS = 200L
+        const val TELEMETRY_INTERVAL_MS = 100L
         const val MAX_OPEN_RETRIES = 40
         const val OPEN_RETRY_DELAY_MS = 150L
         const val PREVIEW_ONLY_TIMEOUT_MS = 1000L

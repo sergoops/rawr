@@ -28,6 +28,7 @@ import com.rawr.camera.settings.SettingsActivity
 import com.rawr.camera.ui.CaptureRoute
 import com.rawr.camera.ui.CaptureTheme
 import com.rawr.camera.ui.VendorVideoCallbacks
+import com.rawr.camera.ui.VendorVideoLive
 import com.rawr.camera.ui.controls.VideoControlState
 import com.rawr.camera.video.AvSyncProbe
 import com.rawr.camera.video.P010WriterProbe
@@ -216,6 +217,9 @@ class MainActivity : ComponentActivity() {
             val recording by captureViewModel.recording.state.collectAsStateWithLifecycle()
             val videoAudioInput by captureViewModel.videoAudioInput.collectAsStateWithLifecycle()
             val vendorState by vendorVideoViewModel.state.collectAsStateWithLifecycle()
+            val vendorLive = androidx.compose.runtime.remember(vendorVideoViewModel) {
+                VendorVideoLive(vendorVideoViewModel.telemetry, vendorVideoViewModel.elapsedMs)
+            }
             val vendorCallbacks = androidx.compose.runtime.remember {
                 VendorVideoCallbacks(
                     onEnterMode = { enterVendorMode() },
@@ -280,7 +284,8 @@ class MainActivity : ComponentActivity() {
                     onToggleVideoRecording = ::toggleVideoRecording,
                     vendorActive = vendorMode,
                     vendorState = vendorState,
-                    vendorCallbacks = vendorCallbacks
+                    vendorCallbacks = vendorCallbacks,
+                    vendorLive = vendorLive
                 )
             }
         }

@@ -44,7 +44,8 @@ fun CaptureScreen(
     onToggleVideoRecording: () -> Unit = {},
     vendorActive: Boolean = false,
     vendorState: VendorVideoUiState = VendorVideoUiState(),
-    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks()
+    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks(),
+    vendorLive: VendorVideoLive = VendorVideoLive()
 ) {
     val haptics = rememberCaptureHaptics()
     val accent = Color(quick.arrangement.glow.argb)
@@ -82,6 +83,7 @@ fun CaptureScreen(
                 vendorActive = vendorActive,
                 vendorState = vendorState,
                 vendorCallbacks = vendorCallbacks,
+                vendorLive = vendorLive,
                 modifier =
                     Modifier
                         .fillMaxSize()

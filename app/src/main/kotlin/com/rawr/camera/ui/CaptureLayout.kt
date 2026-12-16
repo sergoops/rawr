@@ -117,7 +117,8 @@ internal fun PhysicalCaptureLayout(
     onToggleVideoRecording: () -> Unit = {},
     vendorActive: Boolean = false,
     vendorState: VendorVideoUiState = VendorVideoUiState(),
-    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks()
+    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks(),
+    vendorLive: VendorVideoLive = VendorVideoLive()
 ) {
     val isVideo = state.captureMode == CaptureMode.Video
     // Recording, or starting/stopping it, locks whatever would bounce the session.
@@ -410,13 +411,18 @@ internal fun PhysicalCaptureLayout(
                             { openDrawer(DrawerEdge.Bottom) }
                         } else null
                     )
-                    if ((vendorActive && vendorState.recording) || (!vendorActive && isVideo && videoControls.recording)) {
-                        VideoRecordTimer(
-                            status = if (vendorActive) formatVendorElapsed(vendorState.elapsedMs) else videoControls.status,
-                            dropped = if (vendorActive) null else videoControls.timing?.dropped,
+                    if (vendorActive && vendorState.recording) {
+                        VendorRecordTimer(
+                            elapsedMs = vendorLive.elapsedMs,
                             orientation = state.orientation,
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
-                            showDropCount = !vendorActive
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                        )
+                    } else if (!vendorActive && isVideo && videoControls.recording) {
+                        VideoRecordTimer(
+                            status = videoControls.status,
+                            dropped = videoControls.timing?.dropped,
+                            orientation = state.orientation,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
                         )
                     }
                     // While a row from the tray is carried up, the bottom of the viewfinder shows where it can be dropped.
@@ -535,7 +541,7 @@ internal fun PhysicalCaptureLayout(
                 Modifier.fillMaxWidth().height(CaptureDimens.MonitorHeight)
                     .background(Color.Black)
             ) {
-                if (vendorActive) VendorVideoMonitor(vendorState.telemetry)
+                if (vendorActive) VendorVideoMonitor(vendorLive.telemetry)
                 else if (isVideo && videoControls.recording) VideoTimingMonitor(videoControls, showAudioMeter = false)
                 else if (!minimal) monitor()
             }

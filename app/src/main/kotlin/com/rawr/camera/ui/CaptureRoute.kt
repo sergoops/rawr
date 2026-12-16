@@ -44,7 +44,8 @@ fun CaptureRoute(
     onToggleVideoRecording: () -> Unit,
     vendorActive: Boolean = false,
     vendorState: VendorVideoUiState = VendorVideoUiState(),
-    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks()
+    vendorCallbacks: VendorVideoCallbacks = VendorVideoCallbacks(),
+    vendorLive: VendorVideoLive = VendorVideoLive()
 ) {
     val controlFlow = androidx.compose.runtime.remember(controller) {
         controller.state.map { it.controlProjection().withoutLiveReadouts() }.distinctUntilChanged()
@@ -108,7 +109,7 @@ fun CaptureRoute(
     val vendorPreview = CapturePreview(
         nativeContent = true,
         deviceRotationDegrees = vendorState.previewRotationDegrees,
-        content = { VendorVideoPreview(vendorState, vendorCallbacks, it) },
+        content = { VendorVideoPreview(vendorCallbacks, it) },
         faceOverlay = {},
         onScopePresentation = {}
     )
@@ -143,7 +144,8 @@ fun CaptureRoute(
         onToggleVideoRecording = onToggleVideoRecording,
         vendorActive = vendorActive,
         vendorState = vendorState,
-        vendorCallbacks = vendorCallbacks
+        vendorCallbacks = vendorCallbacks,
+        vendorLive = vendorLive
     )
     }
 }
