@@ -40,7 +40,7 @@ import com.rawr.camera.vendorvideo.VendorVideoUiState
 
 internal val CameraRowHeight = 40.dp
 internal val ClusterSlotHeight = 40.dp
-private val ClusterRowGap = 6.dp
+internal val ClusterRowGap = 6.dp
 private val ClusterHeight = ClusterSlotHeight * 2 + ClusterRowGap
 /** Room above and below the buttons so the cluster's corners frame the labels instead of running along them. */
 private val ClusterBleed = 3.dp
@@ -52,7 +52,7 @@ internal val ShutterTouchSize = 80.dp
 internal val ModeButtonWidth = 48.dp
 internal val ModeButtonGap = 10.dp
 /** The shutter cluster hugs the shutter: a fixed slot per side and a centre just wider than the shutter's touch area. */
-private val ClusterSlotWidth = 60.dp
+internal val ClusterSlotWidth = 60.dp
 /** The empty margin between a slot column's edge and its label, which is narrower than the column. */
 private val ClusterLabelInset = 10.dp
 /** Horizontal clearance between a slot's label and the cluster's edge. */
@@ -69,13 +69,13 @@ internal val UtilityShape = RoundedCornerShape(UtilityCorner)
  * above and below it, the exposure row (sliders or scrubbers, the same either way so switching moves nothing) a little,
  * the cluster's top slots start a little inside its box, and the footer's labels sit in the middle of theirs.
  */
-private val TrayMinGap = 16.dp
-private val LensInsets = TrayInsets(13.dp, 13.dp)
+internal val TrayMinGap = 16.dp
+internal val LensInsets = TrayInsets(13.dp, 13.dp)
 private val ExposureInsets = TrayInsets(4.dp, 4.dp)
-private val ClusterInsets = TrayInsets(ClusterBleed, ClusterBleed)
+internal val ClusterInsets = TrayInsets(ClusterBleed, ClusterBleed)
 // The footer's tallest thing is the gallery thumbnail, so while it sits there the room inside its box is what is left
 // around that; without it the footer is just the Photo/Video labels.
-private val FooterInsetsWithGallery = TrayInsets((FooterHeight - UtilitySize) / 2, (FooterHeight - UtilitySize) / 2)
+internal val FooterInsetsWithGallery = TrayInsets((FooterHeight - UtilitySize) / 2, (FooterHeight - UtilitySize) / 2)
 private val FooterInsetsLabels = TrayInsets(17.dp, 17.dp)
 private fun footerInsets(arrangement: ControlArrangement) =
     if (arrangement.galleryPlace == GalleryPlace.Footer) FooterInsetsWithGallery else FooterInsetsLabels

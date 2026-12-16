@@ -46,7 +46,6 @@ class VendorVideoCallbacks(
     val onPreviewDestroyed: () -> Unit = {},
     val onSelectLens: (String) -> Unit = {},
     val onSelectMode: (String) -> Unit = {},
-    val onSetBitrate: (Int) -> Unit = {},
     val onToggleRecording: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onDismissError: () -> Unit = {},
@@ -130,29 +129,6 @@ private fun previewTransform(viewWidth: Int, viewHeight: Int, rotationDegrees: I
     matrix.postScale(scale, scale, cx, cy)
     if (mirror) matrix.postScale(-1f, 1f, cx, cy)
     return matrix
-}
-
-/** Minimal top bar for Vendor mode, reusing the rawr capture top bar height and label style. */
-@Composable
-internal fun VendorTopBar(vendor: VendorVideoUiState, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .height(CaptureDimens.TopBarHeight)
-            .background(Color.Black)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        CaptureText("VENDOR", CaptureColors.AccentSoft, Orientation.Portrait, size = 10, emphasized = true)
-        Spacer(Modifier.width(10.dp))
-        CaptureText(vendor.lens?.label.orEmpty(), LabelColor, Orientation.Portrait, size = 13)
-        Spacer(Modifier.width(6.dp))
-        CaptureText(if (vendor.verified) "verified" else "unverified", CaptureColors.Muted, Orientation.Portrait, size = 10)
-        Spacer(Modifier.weight(1f))
-        CaptureText(vendor.mode?.label.orEmpty(), LabelColor, Orientation.Portrait, size = 13)
-        Spacer(Modifier.width(8.dp))
-        CaptureText("HEVC 8-bit", CaptureColors.Muted, Orientation.Portrait, size = 10)
-    }
 }
 
 /** Error dialog in the rawr surface style: retry the preview, keep editing, or leave Vendor mode. */

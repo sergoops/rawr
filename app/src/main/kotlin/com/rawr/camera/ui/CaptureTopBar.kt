@@ -37,6 +37,7 @@ import com.rawr.camera.architecture.SetFlashMode
 import com.rawr.camera.architecture.SetVideoTorch
 import com.rawr.camera.model.CaptureMode
 import com.rawr.camera.model.CaptureUiState
+import com.rawr.camera.model.Orientation
 import com.rawr.camera.settings.model.SelfTimer
 
 @Composable
@@ -47,10 +48,31 @@ internal fun CaptureTopBar(
     videoLocked: Boolean = false,
     onOpenMonitoring: () -> Unit,
     onOpenAspect: () -> Unit,
-    controlsEnabled: Boolean = true
+    controlsEnabled: Boolean = true,
+    vendorOnly: Boolean = false
 ) {
     val haptics = LocalCaptureHaptics.current
     val font = CaptureLabelStyle.fontFamily
+    if (vendorOnly) {
+        // Vendor mode only needs the rawr Settings entry; keep the empty slots so it stays at Video's position.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(Color.Black)
+                .height(CaptureDimens.TopBarHeight),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Spacer(Modifier.weight(5f))
+            TopBarSlot {
+                SettingsTopBarChoice(
+                    onOpenSettings = onOpenSettings,
+                    enabled = controlsEnabled && !videoLocked,
+                    orientation = state.orientation
+                )
+            }
+        }
+        return
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -141,23 +163,37 @@ internal fun CaptureTopBar(
             }
         }
         TopBarSlot {
-            IconButton(
+            SettingsTopBarChoice(
+                onOpenSettings = onOpenSettings,
                 enabled = controlsEnabled && !videoLocked,
-                onClick = {
-                    haptics.selection()
-                    onOpenSettings()
-                },
-                modifier = Modifier.testTag(CaptureTestTags.TOPBAR_SETTINGS)
-                    .semantics { contentDescription = "Open Settings" },
-                colors = IconButtonDefaults.iconButtonColors(contentColor = CaptureColors.Muted.copy(alpha = .82f))
-            ) {
-                Icon(
-                    Icons.Outlined.Settings,
-                    contentDescription = null,
-                    modifier = Modifier.size(23.dp).uprightInLandscape(state.orientation)
-                )
-            }
+                orientation = state.orientation
+            )
         }
+    }
+}
+
+@Composable
+private fun SettingsTopBarChoice(
+    onOpenSettings: () -> Unit,
+    enabled: Boolean,
+    orientation: Orientation
+) {
+    val haptics = LocalCaptureHaptics.current
+    IconButton(
+        enabled = enabled,
+        onClick = {
+            haptics.selection()
+            onOpenSettings()
+        },
+        modifier = Modifier.testTag(CaptureTestTags.TOPBAR_SETTINGS)
+            .semantics { contentDescription = "Open Settings" },
+        colors = IconButtonDefaults.iconButtonColors(contentColor = CaptureColors.Muted.copy(alpha = .82f))
+    ) {
+        Icon(
+            Icons.Outlined.Settings,
+            contentDescription = null,
+            modifier = Modifier.size(23.dp).uprightInLandscape(orientation)
+        )
     }
 }
 

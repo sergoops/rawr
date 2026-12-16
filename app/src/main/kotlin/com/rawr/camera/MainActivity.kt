@@ -211,7 +211,6 @@ class MainActivity : ComponentActivity() {
                     onPreviewDestroyed = vendorVideoViewModel::onPreviewDestroyed,
                     onSelectLens = vendorVideoViewModel::selectLens,
                     onSelectMode = vendorVideoViewModel::selectMode,
-                    onSetBitrate = vendorVideoViewModel::setBitrateMbps,
                     onToggleRecording = { toggleVendorRecording() },
                     onRetry = vendorVideoViewModel::retryPreview,
                     onDismissError = vendorVideoViewModel::dismissError,

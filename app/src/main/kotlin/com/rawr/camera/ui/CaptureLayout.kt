@@ -329,15 +329,22 @@ internal fun PhysicalCaptureLayout(
 
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             // Minimal keeps the bar's height so the viewfinder never moves.
-            if (vendorActive) {
-                VendorTopBar(vendorState)
-            } else if (minimal) Spacer(Modifier.fillMaxWidth().height(CaptureDimens.TopBarHeight))
-            else CaptureTopBar(
-                state, dispatch, onOpenSettings, videoLocked = videoLocked,
-                onOpenMonitoring = { openViewfinderPanel(whiteBalance = false) },
-                onOpenAspect = { openAspectPanel() },
-                controlsEnabled = !panelVisible && !editing
-            )
+            when {
+                vendorActive -> CaptureTopBar(
+                    state, dispatch, onOpenSettings, videoLocked = videoLocked,
+                    onOpenMonitoring = {},
+                    onOpenAspect = {},
+                    controlsEnabled = !panelVisible && !editing,
+                    vendorOnly = true
+                )
+                minimal -> Spacer(Modifier.fillMaxWidth().height(CaptureDimens.TopBarHeight))
+                else -> CaptureTopBar(
+                    state, dispatch, onOpenSettings, videoLocked = videoLocked,
+                    onOpenMonitoring = { openViewfinderPanel(whiteBalance = false) },
+                    onOpenAspect = { openAspectPanel() },
+                    controlsEnabled = !panelVisible && !editing
+                )
+            }
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().background(Color.Black)) {
                 val contentPosition = Modifier.offset { IntOffset(0, bodyShift()) }
                 val bodySemantics = if (panelVisible && !editing) Modifier.semantics { hideFromAccessibility() } else Modifier
