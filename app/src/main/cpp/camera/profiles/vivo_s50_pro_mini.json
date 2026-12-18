@@ -38,14 +38,21 @@
     {
       "id": "1x",
       "camera": {
-        "id": "0",
+        "id": "2",
         "physical": ""
       },
       "streams": {
         "raw": {
           "format": "RAW16",
-          "width": 0,
-          "height": 0
+          "width": 4096,
+          "height": 3072
+        },
+        "companion": {
+          "mode": "fixed",
+          "width": 640,
+          "height": 480,
+          "format": "yuv",
+          "detach": false
         }
       },
       "vendorKeys": [],

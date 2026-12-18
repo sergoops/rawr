@@ -1332,13 +1332,8 @@ struct NativeCameraController::Impl final : CameraEventSink {
         control.oisEnabled = oisEnabledPreference;
         control.requestedAntibandingMode = antibandingPreference;
         control.autoMinFps = std::clamp(autoMinFpsPreference, 5, 30);
-        const auto fixedFpsSupported = [&] {
-            return std::any_of(control.capabilities.aeTargetFpsRanges.begin(),
-                               control.capabilities.aeTargetFpsRanges.end(), [&](const auto& range) {
-                                   return range[0] == recordingFpsPreference && range[1] == recordingFpsPreference;
-                               });
-        };
-        control.recordingFps = recordingFpsPreference > 0 && fixedFpsSupported() ? recordingFpsPreference : 0;
+        control.recordingFps =
+            recordingFpsPreference > 0 && cameraFixedFpsSupported(control, recordingFpsPreference) ? recordingFpsPreference : 0;
         cadencePolicy.setRecordingFps(control.recordingFps);
         // Rawr 17U fork: the fresh controls above start in Photo; Video mode and its fps must be in the session
         // parameters. Without this the session opened at 10..30 fps and the 17U's 1x switched sensor mode
@@ -2623,8 +2618,7 @@ struct NativeCameraController::Impl final : CameraEventSink {
             return true;
         }
         if (fps < 1 || control.capabilities.exposureTimeMinNs > 1'000'000'000LL / fps ||
-            !std::any_of(control.capabilities.aeTargetFpsRanges.begin(), control.capabilities.aeTargetFpsRanges.end(),
-                         [fps](const auto& range) { return range[0] == fps && range[1] == fps; })) {
+            !cameraFixedFpsSupported(control, fps)) {
             diag("CAMERA_RECORDING_FPS_UNSUPPORTED fps=" + std::to_string(fps));
             return false;
         }

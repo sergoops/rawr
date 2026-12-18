@@ -24,6 +24,19 @@ inline int32_t cameraVideoPreviewFps(const CameraControlState& state) {
     return ceiling > 0 ? std::min(state.videoPreviewFps, ceiling) : state.videoPreviewFps;
 }
 
+// A fixed rate the camera accepts: advertised by the HAL, or above 30 fps and covered by the
+// RAW sensor-mode ceiling (SensorModeFpsPolicy.h). The vivo S50 Pro mini runs its video camera
+// at 60 fps on a sensor mode whose AE range [60,60] is not advertised.
+inline bool cameraFixedFpsSupported(const CameraControlState& state, int32_t fps) {
+    if (fps <= 0) return false;
+    const auto& caps = state.capabilities;
+    if (std::any_of(caps.aeTargetFpsRanges.begin(), caps.aeTargetFpsRanges.end(), [fps](const auto& range) {
+            return range[0] == fps && range[1] == fps;
+        }))
+        return true;
+    return fps > 30 && caps.sensorModeFpsCeiling >= fps;
+}
+
 // Shared by session parameters, repeating requests and frozen provenance.
 inline std::optional<std::array<int32_t, 2>> cameraTargetFpsRange(const CameraControlState& state,
                                                                   bool priorityRequested) {
@@ -38,10 +51,7 @@ inline std::optional<std::array<int32_t, 2>> cameraTargetFpsRange(const CameraCo
     // fixed one at the press stopped the 17U's camera for about 270 ms, which an encoder prepared while
     // framing (DV, APV) recorded as a 7-8 frame gap. The viewfinder then shows the recording's frame rate.
     const auto previewFps = cameraVideoPreviewFps(state);
-    if (state.videoMode && previewFps > 0 &&
-        std::any_of(caps.aeTargetFpsRanges.begin(), caps.aeTargetFpsRanges.end(), [&](const auto& range) {
-            return range[0] == previewFps && range[1] == previewFps;
-        }))
+    if (state.videoMode && previewFps > 0 && cameraFixedFpsSupported(state, previewFps))
         return std::array<int32_t, 2>{previewFps, previewFps};
     if (priorityRequested && caps.priorityAeTargetFpsMin > 0 &&
         caps.priorityAeTargetFpsMax >= caps.priorityAeTargetFpsMin) {

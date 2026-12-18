@@ -147,10 +147,13 @@ inline constexpr size_t kSensorModeTableLogEntries = 64;
 // Validated:
 // - Xiaomi 15 ("dada"): every lens advertises [60,60]; no sensor mode runs a full RAW size above
 //   30 fps; 23 mm and front run 60 fps through a same-width mode with the high-fps crop.
+// - vivo S50 Pro mini ("PD2527"): camera 2's SensorModeTable runs 4096x3072 at 60 fps (mode 6), but
+//   none of its AE ranges advertise [60,60]. The HAL accepts the fixed 60 fps request on the RAW
+//   stream with a YUV companion (RAW-only crashes the provider).
 [[nodiscard]] inline bool sensorModeFpsCeilingAllowed(std::string_view productDevice, char setting) noexcept {
     if (setting == '1') return true;
     if (setting == '0') return false;
-    return productDevice == "dada";
+    return productDevice == "dada" || productDevice == "PD2527";
 }
 
 // Rawr 17U fork: on the Xiaomi 17 Ultra (nezha) the ceiling of a lens that holds the sensor in one mode
