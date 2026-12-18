@@ -2,8 +2,8 @@
   "id": "vivo_s50_pro_mini",
   "schema": 2,
   "name": "vivo S50 Pro mini",
-  "version": 5,
-  "description": "Rear 1x/3x/uw lenses plus H1x/H3x full-size modes: 1x quad-Bayer remosaic and 3x native Bayer from the tele sensor's full-size stream. H1x25 and H3x25 store that same still at half its pixels (25 MP). The front camera streams plain 12 MP Bayer and is mirrored for selfies.",
+  "version": 6,
+  "description": "Rear 1x/3x/uw lenses plus H1x/H3x full-size modes: 1x quad-Bayer remosaic and 3x native Bayer from the tele sensor's full-size stream. H1x25 and H3x25 store that same still at half its pixels (25 MP). The front camera streams plain 12 MP Bayer and is mirrored for selfies. Rear video lenses use a fixed YUV companion for 60 fps and crop the unwritten bottom 768 rows of the 60 fps RAW mode; 1x and 3x use the logical camera 2 while the high-resolution variants open the physical sensors.",
   "match": {
     "models": ["V2527A"],
     "verifiedModels": ["V2527A"],
@@ -77,8 +77,8 @@
       "streams": {
         "raw": {
           "format": "RAW16",
-          "width": 0,
-          "height": 0
+          "width": 4096,
+          "height": 3072
         },
         "photo": {
           "format": "RAW16",
@@ -121,6 +121,9 @@
           "liveRemosaic": "standard",
           "photoRemosaic": "detail",
           "photoOutput": "half"
+        },
+        "cropEdgesHighFps": {
+          "bottom": 768
         }
       }
     },
@@ -134,13 +137,20 @@
       "streams": {
         "raw": {
           "format": "RAW16",
-          "width": 0,
-          "height": 0
+          "width": 4096,
+          "height": 3072
         },
         "photo": {
           "format": "RAW16",
           "width": 8192,
           "height": 6144
+        },
+        "companion": {
+          "mode": "fixed",
+          "width": 640,
+          "height": 480,
+          "format": "yuv",
+          "detach": false
         }
       },
       "session": {
@@ -177,6 +187,9 @@
           "photoPhaseFit": true,
           "liveRemosaic": "standard",
           "photoRemosaic": "detail"
+        },
+        "cropEdgesHighFps": {
+          "bottom": 768
         }
       }
     },
@@ -223,8 +236,8 @@
       "streams": {
         "raw": {
           "format": "RAW16",
-          "width": 0,
-          "height": 0
+          "width": 4096,
+          "height": 3072
         },
         "photo": {
           "format": "RAW16",
@@ -264,6 +277,9 @@
           "block": 1,
           "photoBlock": 1,
           "photoOutput": "half"
+        },
+        "cropEdgesHighFps": {
+          "bottom": 768
         }
       }
     },
@@ -277,13 +293,20 @@
       "streams": {
         "raw": {
           "format": "RAW16",
-          "width": 0,
-          "height": 0
+          "width": 4096,
+          "height": 3072
         },
         "photo": {
           "format": "RAW16",
           "width": 8192,
           "height": 6144
+        },
+        "companion": {
+          "mode": "fixed",
+          "width": 640,
+          "height": 480,
+          "format": "yuv",
+          "detach": false
         }
       },
       "session": {
@@ -317,6 +340,9 @@
         "sensorLayout": {
           "block": 1,
           "photoBlock": 1
+        },
+        "cropEdgesHighFps": {
+          "bottom": 768
         }
       }
     },
