@@ -7,5 +7,5 @@
   "packageName": "com.android.camera",
   "tag": "CAMERA_CAPTURE",
   "targetClass": "com.rawr.camera.CameraIntentActivity",
-  "targetPackage": "x17u.rawr.camera"
+  "targetPackage": "oops.rawr17u.camera"
 }

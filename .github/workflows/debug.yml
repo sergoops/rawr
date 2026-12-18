@@ -2,7 +2,7 @@ name: Debug build
 
 on:
   push:
-    branches: [main, 17u-port, 17u-upstream-merge, xiaomi-17u]
+    branches: [main, feat/utalpt-release-infra]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -54,14 +54,24 @@ jobs:
             tmp/host-tests/$t
           done
 
-      # Fixed debug key kept as a repo secret (base64), so every CI APK installs
-      # over the previous one. Without the secret the default debug key is used.
+      # Shared debug key kept as a repo secret (base64), so every CI APK installs
+      # over the previous one. Without the secret the runner's own debug key is used.
       - name: Restore debug keystore
         env:
-          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
-            echo "$DEBUG_KEYSTORE_B64" | base64 -d > debug.keystore
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ] && [ -n "$DEBUG_KEYSTORE_PASSWORD" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/rawr-debug.jks"
+            {
+              echo "RAWR_DEBUG_SIGNING_STORE_FILE=$RUNNER_TEMP/rawr-debug.jks"
+              echo "RAWR_DEBUG_SIGNING_STORE_PASSWORD=$DEBUG_KEYSTORE_PASSWORD"
+              echo "RAWR_DEBUG_SIGNING_KEY_ALIAS=rawrdebug"
+              echo "RAWR_DEBUG_SIGNING_KEY_PASSWORD=$DEBUG_KEYSTORE_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "::notice title=Debug signing::signed with the shared debug key"
+          else
+            echo "::warning title=Debug signing::no shared debug key available; this APK cannot update an earlier debug install"
           fi
 
       # The NDK download (~1 GB) dominates setup: keep it between runs.
@@ -162,8 +172,8 @@ jobs:
           elif [ "$SKIP_TESTS" = "true" ]; then
             ./gradlew :app:assembleDebug :wear:assembleDebug
           else
-            # Rawr 17U fork: also the debug watch app (Rawr Remote, same x17u.rawr.camera.debug id and debug key), the
-            # one that pairs with Rawr Debug; the release watch app only pairs with the release phone app.
+            # Fork of Rawr 17U: also the debug watch app (Rawr Remote, same oops.rawr17u.camera.debug id and debug key),
+            # the one that pairs with the debug phone app; the release watch app pairs with the release phone app.
             ./gradlew :app:testDebugUnitTest :app:assembleDebug :wear:assembleDebug
           fi
 
@@ -175,8 +185,8 @@ jobs:
           path: app/build/reports/tests/testDebugUnitTest/
           retention-days: 7
 
-      # (a private repository – the test builds', utalpt/rawr-dev – has a small artifact quota shared by the
-      # account: its APK goes to the test-build prerelease instead; release files don't count against it)
+      # (a private repository has a small artifact quota shared by the account: its APK goes to the
+      # test-build prerelease instead; release files don't count against it)
       # Publishes the APK even when the unit tests fail: a test failure leaves the assembled APK usable for
       # device work, and the job still shows red. Cancellation skips it.
       - uses: actions/upload-artifact@v4
@@ -219,14 +229,14 @@ jobs:
       # Merges to main republish the `debug` prerelease so its download link
       # stays stable. PRs only keep the run artifact.
       - name: Publish debug prerelease
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/xiaomi-17u')
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk rawr-debug.apk
           cp "$(ls wear/build/outputs/apk/debug/*.apk | head -1)" rawr-remote-wear-debug.apk
-          # Rawr 17U fork: the notes carry CHANGELOG.md's "Unreleased" section (what this build has over the last release).
-          echo "Debug build of ${GITHUB_SHA::8}. Installs alongside release as Rawr Debug. rawr-remote-wear-debug.apk is its Watch Remote app (Wear OS, written by Steve), the one that pairs with Rawr Debug." > debughead.txt
+          # The notes carry CHANGELOG.md's "Unreleased" section (what this build has over the last release).
+          echo "Debug build of ${GITHUB_SHA::8}. Installs alongside release as Rawr 17U Fork Debug. rawr-remote-wear-debug.apk is its Watch Remote app (Wear OS, written by Steve), the one that pairs with Rawr 17U Fork Debug." > debughead.txt
           python3 .github/scripts/release_notes.py Unreleased debughead.txt --no-footer > debugnotes.md || cp debughead.txt debugnotes.md
           gh release delete debug --cleanup-tag --yes || true
           gh release create debug rawr-debug.apk rawr-remote-wear-debug.apk --prerelease --target "$GITHUB_SHA" \

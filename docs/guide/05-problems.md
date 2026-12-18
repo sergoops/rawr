@@ -17,7 +17,7 @@
 2. Write down what you did, step by step, and what you expected.
 3. Say which build (release or debug, and its version: Settings > About), your phone and its system version.
 4. Add a screenshot or a short screen recording if it shows the problem.
-5. Send it as an issue on [GitHub](https://github.com/utalpt/rawr/issues) or in the Rawr group on Telegram,
+5. Send it as an issue on [GitHub](https://github.com/sergoops/rawr/issues) or in the Rawr group on Telegram,
    [t.me/comrawr](https://t.me/comrawr), with the zip.
 
 Feedback on what is **in testing** in the debug build is especially welcome: that is what it is for.

@@ -16,7 +16,7 @@ video, its own capture screens and more. Every addition is listed in the
 [CHANGELOG](../../CHANGELOG.md).
 
 It is not affiliated with or endorsed by Ed. Questions about this fork go to its
-[GitHub page](https://github.com/utalpt/rawr) or the Rawr group on Telegram
+[GitHub page](https://github.com/sergoops/rawr) or the Rawr group on Telegram
 ([t.me/comrawr](https://t.me/comrawr)), not to Ed directly.
 
 ## Which phones
@@ -32,8 +32,8 @@ There are two builds, and they install side by side:
 
 | | Release | Debug |
 |---|---|---|
-| App name | Rawr 17U | Rawr Debug |
-| Where | [Latest release](https://github.com/utalpt/rawr/releases/latest) | [Debug page](https://github.com/utalpt/rawr/releases/tag/debug) |
+| App name | Rawr 17U Fork | Rawr 17U Fork Debug |
+| Where | [Latest release](https://github.com/sergoops/rawr/releases/latest) | [Debug page](https://github.com/sergoops/rawr/releases/tag/debug) |
 | What it has | Tested on the 17 Ultra | The release plus what is still being tested, often things that need more phones |
 | How often | When a batch of changes is ready | Every change to the fork |
 

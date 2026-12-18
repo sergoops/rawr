@@ -49,9 +49,9 @@ can open Rawr. It is set once from a Windows computer with adb (Google's
    ```
    mkdir %USERPROFILE%\Downloads\rawr-hyperos
    cd /d %USERPROFILE%\Downloads\rawr-hyperos
-   curl -LO https://raw.githubusercontent.com/utalpt/rawr/xiaomi-17u/tools/hyperos/lock-screen-camera.bat
-   curl -LO https://raw.githubusercontent.com/utalpt/rawr/xiaomi-17u/tools/hyperos/lock-screen-camera-release.json
-   curl -LO https://raw.githubusercontent.com/utalpt/rawr/xiaomi-17u/tools/hyperos/lock-screen-camera-debug.json
+   curl -LO https://raw.githubusercontent.com/sergoops/rawr/feat/utalpt-release-infra/tools/hyperos/lock-screen-camera.bat
+   curl -LO https://raw.githubusercontent.com/sergoops/rawr/feat/utalpt-release-infra/tools/hyperos/lock-screen-camera-release.json
+   curl -LO https://raw.githubusercontent.com/sergoops/rawr/feat/utalpt-release-infra/tools/hyperos/lock-screen-camera-debug.json
    ```
 3. Tell the script where adb is (change the path to where you unzipped platform-tools) and run it with `release`
    (or `debug` for the test build):
@@ -60,7 +60,7 @@ can open Rawr. It is set once from a Windows computer with adb (Google's
    lock-screen-camera.bat release
    ```
    It saves the current shortcut to `lock-screen-camera-backup.txt` first, then shows the new one: its
-   `targetPackage` should be `x17u.rawr.camera` (`x17u.rawr.camera.debug` for the test build).
+   `targetPackage` should be `oops.rawr17u.camera` (`oops.rawr17u.camera.debug` for the test build).
 4. Turn **USB debugging (Security settings)** off again: the shortcut stays.
 5. On the lock screen, drag the camera icon: the phone asks to unlock, then Rawr opens in Photo. The icon is still
    Xiaomi's camera icon.

@@ -6,12 +6,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Rawr 17U fork: Rawr Remote, the Wear OS companion of Watch Remote. Google Play services only connects a phone app and a
+// Fork of Rawr 17U: Rawr Remote, the Wear OS companion of Watch Remote. Google Play services only connects a phone app and a
 // watch app that have the same application id AND the same signature, so both follow :app exactly: the same ids per build
 // type and the same debug-key lookup (signing/debug.properties or RAWR_DEBUG_SIGNING_*, then a root debug.keystore).
 androidComponents {
-    onVariants(selector().withBuildType("debug")) { it.applicationId.set("x17u.rawr.camera.debug") }
-    onVariants(selector().withBuildType("release")) { it.applicationId.set("x17u.rawr.camera") }
+    onVariants(selector().withBuildType("debug")) { it.applicationId.set("oops.rawr17u.camera.debug") }
+    onVariants(selector().withBuildType("release")) { it.applicationId.set("oops.rawr17u.camera") }
 }
 
 android {
@@ -19,7 +19,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "x17u.rawr.camera"
+        applicationId = "oops.rawr17u.camera"
         minSdk = 30
         targetSdk = 34
         versionCode = 1

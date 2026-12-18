@@ -1,12 +1,13 @@
 name: Release build
 
-# Push an annotated tag v<Ed's version>-17u.<N> on xiaomi-17u (for example v0.5.1-17u.1) to publish a signed
-# release; the notes are the tag message's first line, the CHANGELOG.md section "## <version>" and
-# .github/release-footer.md (.github/scripts/release_notes.py).
-# versionName <version>-17u.<N>, versionCode <Ed's code> * 100 + N (see app/build.gradle.kts).
+# Push an annotated tag v<base>-17u.<utalpt>.<N> (for example v0.5.2-17u.34.1) to publish a signed fork release.
+# The version is committed in app/build.gradle.kts (forkBaseVersion / forkUtalptRelease / forkBuildIndex), so the
+# workflow passes no version overrides and the APK is reproducible. Notes: the tag message's first line, the
+# CHANGELOG.md section "## <version>" when present, and .github/release-footer.md.
 on:
   push:
-    tags: ['v*-17u.*']
+    tags: ['v*-17u.*.*']
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -21,32 +22,39 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      # The tag must match the version in app/build.gradle.kts, so a release never claims the wrong base.
-      - name: Read version from tag
+      # A tag may only publish the version committed in app/build.gradle.kts.
+      - name: Check version
         id: version
         run: |
-          TAG="$GITHUB_REF_NAME"
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-17u\.([0-9]+)$ ]]; then
-            echo "Tag $TAG is not v<x.y.z>-17u.<N>"; exit 1
+          BASE=$(sed -n 's/^val forkBaseVersion = "\(.*\)".*/\1/p' app/build.gradle.kts | head -1)
+          UTALPT=$(sed -n 's/^val forkUtalptRelease = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          INDEX=$(sed -n 's/^val forkBuildIndex = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          if [ -z "$BASE" ] || [ -z "$UTALPT" ] || [ -z "$INDEX" ]; then
+            echo "Cannot read forkBaseVersion / forkUtalptRelease / forkBuildIndex from app/build.gradle.kts"; exit 1
           fi
-          BASE="${BASH_REMATCH[1]}"; N="${BASH_REMATCH[2]}"
-          GRADLE_BASE=$(sed -n 's/^ *versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -1)
-          if [ "$BASE" != "$GRADLE_BASE" ]; then
-            echo "Tag base $BASE does not match versionName $GRADLE_BASE in app/build.gradle.kts"; exit 1
+          NAME="$BASE-17u.$UTALPT.$INDEX"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+            if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-17u\.([0-9]+)\.([0-9]+)$ ]]; then
+              echo "Tag $TAG is not v<x.y.z>-17u.<utalpt>.<N>"; exit 1
+            fi
+            if [ "$TAG" != "v$NAME" ]; then
+              echo "Tag $TAG does not match the committed version v$NAME"; exit 1
+            fi
           fi
-          if [ "$N" -lt 1 ] || [ "$N" -gt 99 ]; then echo "Release number must be 1-99"; exit 1; fi
-          echo "n=$N" >> "$GITHUB_OUTPUT"
-          echo "name=$BASE-17u.$N" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
 
-      # Release key from repo secrets. Without it the build would be unsigned and could not be installed.
+      # Release key from repository secrets. Without it the build would be unsigned and could not publish.
       - name: Restore release keystore
+        if: github.ref_type == 'tag'
         env:
-          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$RELEASE_KEYSTORE_B64" ]; then echo "Missing secret RELEASE_KEYSTORE_B64"; exit 1; fi
-          mkdir -p signing
-          echo "$RELEASE_KEYSTORE_B64" | base64 -d > signing/release.keystore
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then echo "Missing secret RELEASE_KEYSTORE_BASE64"; exit 1; fi
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/rawr-release.jks"
 
       - uses: actions/cache@v4
         with:
@@ -83,30 +91,62 @@ jobs:
           CCACHE_COMPILERCHECK: content
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "true"
-          RAWR_SIGNING_STORE_FILE: signing/release.keystore
-          RAWR_SIGNING_STORE_PASSWORD: ${{ secrets.RAWR_SIGNING_STORE_PASSWORD }}
-          RAWR_SIGNING_KEY_ALIAS: ${{ secrets.RAWR_SIGNING_KEY_ALIAS }}
-          RAWR_SIGNING_KEY_PASSWORD: ${{ secrets.RAWR_SIGNING_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease :wear:assembleRelease -Prawr17uRelease=${{ steps.version.outputs.n }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ -z "$RELEASE_KEYSTORE_PASSWORD" ] || [ -z "$RELEASE_KEY_ALIAS" ]; then
+              echo "Missing release signing secrets"; exit 1
+            fi
+            export RAWR_SIGNING_STORE_FILE="$RUNNER_TEMP/rawr-release.jks"
+            export RAWR_SIGNING_STORE_PASSWORD="$RELEASE_KEYSTORE_PASSWORD"
+            export RAWR_SIGNING_KEY_ALIAS="$RELEASE_KEY_ALIAS"
+            export RAWR_SIGNING_KEY_PASSWORD="${RELEASE_KEY_PASSWORD:-$RELEASE_KEYSTORE_PASSWORD}"
+          fi
+          ./gradlew :app:assembleRelease :wear:assembleRelease
 
-      # The annotated tag's message is the "What's new"; a fixed footer follows.
+      - name: Verify and package
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          WEAR=$(ls wear/build/outputs/apk/release/*.apk | head -1)
+          EXPECTED="${{ steps.version.outputs.name }}"
+          build_tools="$ANDROID_HOME/build-tools/36.0.0"
+          badging="$("$build_tools/aapt2" dump badging "$APK")"
+          echo "$badging" | grep -q "package: name='oops.rawr17u.camera'" || {
+            echo "::error title=Package::release APK is not oops.rawr17u.camera"; exit 1
+          }
+          version=$(printf '%s\n' "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n1)
+          if [ "$version" != "$EXPECTED" ]; then
+            echo "::error title=Version::built $version, expected $EXPECTED"; exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            "$build_tools/apksigner" verify --print-certs "$APK"
+            "$build_tools/apksigner" verify --print-certs "$WEAR"
+          fi
+          uv run --no-project tools/release/release_artifact_check.py "$APK"
+          cp "$APK" "rawr-$EXPECTED.apk"
+          cp "$WEAR" "rawr-remote-wear-$EXPECTED.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rawr-release-${{ steps.version.outputs.name }}-${{ github.sha }}
+          path: |
+            rawr-${{ steps.version.outputs.name }}.apk
+            rawr-remote-wear-${{ steps.version.outputs.name }}.apk
+          retention-days: 30
+
       - name: Publish release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: ${{ steps.version.outputs.name }}
         run: |
           git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
-          cp "$APK" "rawr17u-$NAME.apk"
-          # Rawr Remote, the Wear OS companion (Watch Remote): installed on the watch, signed with the same key.
-          WEAR=$(ls wear/build/outputs/apk/release/*.apk | head -1)
-          cp "$WEAR" "rawr17u-remote-wear-$NAME.apk"
-          # Notes: the tag message's first line, the CHANGELOG.md section of this version ("## $NAME"), the footer,
-          # so a release page always shows what changed.
           : > tagmsg.txt
           if [ "$(git cat-file -t "$GITHUB_REF_NAME")" = "tag" ]; then
             git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME" | sed '/-----BEGIN PGP SIGNATURE-----/,$d' > tagmsg.txt
           fi
           python3 .github/scripts/release_notes.py "$NAME" tagmsg.txt > notes.md
-          gh release create "$GITHUB_REF_NAME" "rawr17u-$NAME.apk" "rawr17u-remote-wear-$NAME.apk" --latest \
-            --title "Rawr 17U $NAME" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" "rawr-$NAME.apk" "rawr-remote-wear-$NAME.apk" --latest \
+            --title "Rawr 17U Fork $NAME" --notes-file notes.md

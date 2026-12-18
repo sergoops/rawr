@@ -12,8 +12,9 @@
 > Modified by Paulo Gonçalves ([@utalpt](https://github.com/utalpt)), November 2026. Not affiliated with
 > or endorsed by the original author. Changes in this version are listed under
 > [What this fork adds](#what-this-fork-adds-xiaomi-17-ultra).
-> The release build installs as `x17u.rawr.camera` ("Rawr 17U") and the debug build as
-> `x17u.rawr.camera.debug`, next to the official app.
+> This repository is [sergoops/rawr](https://github.com/sergoops/rawr), a fork of Rawr 17U. Its release
+> build installs as `oops.rawr17u.camera` ("Rawr 17U Fork") and its debug build as `oops.rawr17u.camera.debug`,
+> next to the official app, utalpt's `x17u.rawr.camera` builds and our Rawr fork (`oops.rawr.camera`).
 
 <table align="center">
   <tr>
@@ -35,13 +36,13 @@
 ## Download (Xiaomi 17 Ultra)
 
 - New to Rawr 17U? Start with the [user guide](docs/guide/README.md): installing, the first photo, and the app part by part.
-- Release (recommended): [latest release](https://github.com/utalpt/rawr/releases/latest), file
-  `rawr17u-<version>.apk`. Installs as `x17u.rawr.camera` ("Rawr 17U"); versions are named after the Rawr
-  version they build on, e.g. `0.5.1-17u.1`, and each one installs over the previous.
-- Watch Remote (written by Steve): the watch app is `rawr17u-remote-wear-<version>.apk` on the same release, installed on a Wear
+- Release (recommended): [latest release](https://github.com/sergoops/rawr/releases/latest), file
+  `rawr-<version>.apk`. Installs as `oops.rawr17u.camera` ("Rawr 17U Fork"); versions are named after the utalpt
+  release they sync to plus our own build counter, e.g. `0.5.2-17u.34.1`, and each one installs over the previous.
+- Watch Remote (written by Steve): the watch app is `rawr-remote-wear-<version>.apk` on the same release, installed on a Wear
   OS watch paired with the phone (same version as the phone app).
-- Test build: [rawr-debug.apk](https://github.com/utalpt/rawr/releases/download/debug/rawr-debug.apk)
-  ([release page](https://github.com/utalpt/rawr/releases/tag/debug)). Every push to `xiaomi-17u` rebuilds it;
+- Test build: [rawr-debug.apk](https://github.com/sergoops/rawr/releases/download/debug/rawr-debug.apk)
+  ([release page](https://github.com/sergoops/rawr/releases/tag/debug)). Every push to `main` rebuilds it;
   install it over the previous one.
 - Lens setup (50 MP, 200 MP tele, vendor keys, merge limits) is built into the APK. If you restored an older
   backup or edited lenses, use **Settings > Lenses > Reset to device default** (bottom of the list) to get the current profile.
@@ -394,7 +395,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
   viewfinder is open; nothing is recorded or sent. Only the exact word fires (look-alikes such as "cheers" do
   not), so the pronunciation matters: "Capture" and "Say cheese" are the more reliable ones. Written by Steve.
 - **Watch Remote** (Settings > Display & Control, off by default): the viewfinder on a paired Wear OS watch, which
-  takes photos, through **Rawr Remote**, the watch app (`rawr17u-remote-wear-<version>.apk` on the release,
+  takes photos, through **Rawr Remote**, the watch app (`rawr-remote-wear-<version>.apk` on the release,
   installed on the watch). Written by Steve.
 - **Settings by intent:** Photo, Look, RAW development, Video, Viewfinder & controls, Lenses, System, About, with a
   **search** whose index is generated at build time from the settings pages (a result opens its page with
@@ -552,7 +553,7 @@ its commits and whether it is generic or 17U-only: [Porting notes](#porting-note
 - Sensor CFA (RAW tab): Auto finds a Quad Bayer block mosaic tagged as Bayer (for example 50 MP Xiaomi 15
   Ultra DNGs from other apps) and remosaics it; large uncompressed DNGs open; optional Renderer icon in the
   app drawer and Settings > RAW development > Renderer. In Android's share and open-with list it carries the build's
-  name ("Rawr 17U Renderer"), so several installed Rawr builds can be told apart.
+  name ("Rawr 17U Fork Renderer"), so several installed Rawr builds can be told apart.
 - **Linear DNG** (EXPORT > Linear DNG): the Rawr demosaic of the open DNG (camera colours, before white balance
   and tone mapping) as a 16-bit float LinearRaw DNG with the original's colour data, EXIF and GPS, for raw
   developers such as Lightroom; white balance stays editable. Suggested by Internet Explorer for LOFIC DNGs. Not
@@ -665,7 +666,7 @@ export ANDROID_HOME=/path/to/android-sdk
 
 Debug APK: `app/build/outputs/apk/debug/app-debug.apk`.
 Install explicitly with `adb install -r <apk>`. The debug application ID is
-`com.rawr.camera.debug`; release uses `com.rawr.camera`.
+`oops.rawr17u.camera.debug`; release uses `oops.rawr17u.camera`.
 
 See [build and signing](docs/build.md), [native architecture](app/src/main/cpp/ARCHITECTURE.md),
 and [native modules](native/README.md).

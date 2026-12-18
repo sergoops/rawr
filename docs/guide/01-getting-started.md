@@ -2,9 +2,9 @@
 
 ## Install
 
-1. Download the APK: the release `rawr17u-<version>.apk` from the
-   [latest release](https://github.com/utalpt/rawr/releases/latest), or the debug
-   [rawr-debug.apk](https://github.com/utalpt/rawr/releases/download/debug/rawr-debug.apk).
+1. Download the APK: the release `rawr-<version>.apk` from the
+   [latest release](https://github.com/sergoops/rawr/releases/latest), or the debug
+   [rawr-debug.apk](https://github.com/sergoops/rawr/releases/download/debug/rawr-debug.apk).
 2. Open it on the phone and allow installing from that app (browser or file manager) when Android asks.
 3. A newer version installs over the previous one and keeps your settings.
 

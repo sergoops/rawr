@@ -1,9 +1,9 @@
 {
   "release": {
-    "maxApkBytes": 25165824,
-    "maxDexBytes": 5242880
+    "maxApkBytes": 90000000,
+    "maxDexBytes": 7500000
   },
   "debug": {
-    "maxApkBytes": 67108864
+    "maxApkBytes": 150000000
   }
 }

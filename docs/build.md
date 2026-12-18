@@ -43,9 +43,23 @@ The check verifies non-debuggable packaging, arm64 libraries, alignment, and
 memory-mapped assets, and prints APK/DEX sizes. Preserve release mapping and
 native symbol outputs with your private release records.
 
-A private key cannot update the old debug-signed `com.rawr.camera` installation;
-export needed files and reinstall. Future updates must retain the private key
-and increase `versionCode`. Publishing is manual.
+The fork version is committed in `app/build.gradle.kts`: `forkBaseVersion` (official Rawr base),
+`forkUtalptRelease` (the utalpt `17u.<N>` release this branch is synced to) and `forkBuildIndex`
+(our own release counter) give `versionName` `<base>-17u.<utalpt>.<N>`, for example
+`0.5.2-17u.34.1`, and `versionCode`
+`major*100_000_000 + minor*1_000_000 + patch*10_000 + utalpt*100 + N`. This numbering is independent of
+the `-oops.<N>` scheme used by our Rawr fork. Bump `forkBuildIndex` for every fork release (1-99); after
+syncing a new utalpt release bump `forkUtalptRelease` and restart `forkBuildIndex` at 1; after syncing a
+new official base bump `forkBaseVersion` and the utalpt release. A private key cannot update the old
+debug-signed `oops.rawr17u.camera` installation; export needed files and reinstall. Future updates must
+retain the private key.
+
+Pushing an annotated tag `v<base>-17u.<utalpt>.<N>` that matches the committed version runs
+`.github/workflows/release.yml` and publishes `rawr-<version>.apk` and
+`rawr-remote-wear-<version>.apk`. Signing secrets: `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`,
+`RELEASE_KEY_ALIAS`, and optionally `RELEASE_KEY_PASSWORD` (defaults to the store password).
+The debug workflow builds debug APKs on pushes to `main` and `feat/utalpt-release-infra`; its shared debug key uses
+`DEBUG_KEYSTORE_BASE64` and `DEBUG_KEYSTORE_PASSWORD` (alias `rawrdebug`).
 
 ## Local tooling
 
@@ -80,4 +94,4 @@ keytool -genkeypair -keystore /private/path/rawr-debug.jks -alias rawrdebug \
 git-ignored `signing/debug.properties`. The Debug build workflow reads the key from the repository secrets
 `DEBUG_KEYSTORE_BASE64` (the keystore, base64) and `DEBUG_KEYSTORE_PASSWORD` (store and key password, alias
 `rawrdebug`); builds without them (forks' pull requests) use the runner's own key. Only the
-`com.rawr.camera.debug` package and the benchmark build use this key; release signing is above.
+`oops.rawr17u.camera.debug` package and the benchmark build use this key; release signing is above.

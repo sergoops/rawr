@@ -158,7 +158,7 @@ class ImageMotionWorker final {
         if (!dumpFile_) {
             if (dumpFrames_ >= 3000 && job.t - dumpLastT_ <= 500'000'000) return;  // capped: wait for the next recording
             char path[256];
-            std::snprintf(path, sizeof path, "/data/data/x17u.rawr.camera.debug/files/thumbs_%lld.bin",
+            std::snprintf(path, sizeof path, "/data/data/oops.rawr17u.camera.debug/files/thumbs_%lld.bin",
                           static_cast<long long>(job.t));
             dumpFile_ = std::fopen(path, "wb");
             dumpFrames_ = 0;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rawr 17U fork: release notes = the tag message's first line, then the CHANGELOG.md section of this version
+"""Fork of Rawr 17U: release notes = the tag message's first line, then the CHANGELOG.md section of this version
 ("## <name>", unwrapped so GitHub does not break lines mid-sentence), then .github/release-footer.md.
 A section heading also matches when it starts with <name> and a space ("## Unreleased (on the debug build ...)").
 Usage: release_notes.py <name> <tag message file> [--no-footer] > notes.md
@@ -37,7 +37,7 @@ if section and name == "Unreleased":
     if latest:
         while section and not section[-1].strip(): section.pop()
         section = section + ["", f"Also in this build: everything in {latest} "
-                             f"(https://github.com/utalpt/rawr/releases/tag/v{latest})."]
+                             f"(https://github.com/sergoops/rawr/releases/tag/v{latest})."]
 elif not section and name == "Unreleased":
     # nothing new since the last release: the debug build is that release, say so and carry its notes
     latest, section = read_section(lambda h: True)

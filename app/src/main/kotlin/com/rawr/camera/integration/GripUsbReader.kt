@@ -50,7 +50,7 @@ object GripUsbReader {
     private const val TAG = "RawrGrip"
     private const val XIAOMI_VENDOR = 0x2717
     private const val X14U_KIT_PRODUCT = 0x5083
-    private const val ACTION = "x17u.rawr.camera.GRIP_USB_PERMISSION"
+    private const val ACTION = "oops.rawr17u.camera.GRIP_USB_PERMISSION"
     private const val LEVER_T = 418
     private const val LEVER_W = 419
     private const val RECORD = 232
