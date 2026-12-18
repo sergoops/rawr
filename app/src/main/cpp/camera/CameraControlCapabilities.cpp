@@ -61,7 +61,7 @@ int32_t readIlluminant(const ACameraMetadata* characteristics, uint32_t tag) {
 }  // namespace
 
 CameraControlState readInitialCameraControlState(const ACameraMetadata* characteristics, const LensRoute& route,
-                                                 uint64_t generation) {
+                                                 uint64_t generation, const ACameraMetadata* sensorCharacteristics) {
     CameraControlState state{};
     state.capabilities.generation = generation;
     state.capabilities.cameraId = route.cameraId;
@@ -137,9 +137,14 @@ CameraControlState readInitialCameraControlState(const ACameraMetadata* characte
         bool applied = sensorModeFpsCeilingAllowed(device, setting[0]);
         // The diagnosis is collected wherever the vendor table is exposed, applied or not: a lens held in
         // a 30 fps mode has to name that entry even on a device the ceiling has not been validated on.
+        // The sensor mode table belongs to the physical sensor; a logical multi-camera publishes only its main one.
+        const ACameraMetadata* const sensorChars = sensorCharacteristics ? sensorCharacteristics : characteristics;
+        const std::string& sensorCameraId =
+            route.physicalCameraId.empty() ? route.cameraId : route.physicalCameraId;
         const auto tag =
-            resolveMetadataTagByNameCompat(characteristics, route.cameraId.c_str(), kQuicSensorModeTableKey, nullptr);
-        const auto table = tag ? entry(characteristics, *tag) : std::nullopt;
+            resolveMetadataTagByNameCompat(sensorChars, sensorCameraId.c_str(), kQuicSensorModeTableKey, nullptr);
+        const auto table = tag ? entry(sensorChars, *tag) : std::nullopt;
+
         if (table && table->type == ACAMERA_TYPE_INT32 && table->data.i32) {
             // A profile key that holds the sensor in one mode on the session or every request.
             std::optional<int32_t> forcedMode;

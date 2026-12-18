@@ -184,14 +184,21 @@
     {
       "id": "3x",
       "camera": {
-        "id": "4",
-        "physical": ""
+        "id": "2",
+        "physical": "4"
       },
       "streams": {
         "raw": {
           "format": "RAW16",
-          "width": 0,
-          "height": 0
+          "width": 4096,
+          "height": 3072
+        },
+        "companion": {
+          "mode": "fixed",
+          "width": 640,
+          "height": 480,
+          "format": "yuv",
+          "detach": false
         }
       },
       "vendorKeys": [],
@@ -200,6 +207,9 @@
           "static": false,
           "black": [0, 0, 0, 0],
           "white": 0
+        },
+        "cropEdgesHighFps": {
+          "bottom": 768
         }
       }
     },

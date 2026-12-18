@@ -491,6 +491,16 @@ std::optional<LensRoute> CameraDeviceSession::select(const LensRoute& requested,
     return route;
 }
 CameraControlState CameraDeviceSession::initialControls(const LensRoute& route) const {
+    if (!route.physicalCameraId.empty() && manager_) {
+        ACameraMetadata* sensorChars = nullptr;
+        if (ok(ACameraManager_getCameraCharacteristics(manager_, route.physicalCameraId.c_str(), &sensorChars)) &&
+            sensorChars) {
+            auto state = readInitialCameraControlState(characteristics_, route, generation_, sensorChars);
+            ACameraMetadata_free(sensorChars);
+            return state;
+        }
+        sensorChars = nullptr;
+    }
     return readInitialCameraControlState(characteristics_, route, generation_);
 }
 void CameraDeviceSession::closeKeptDevice(const Diagnostic& diag, const std::string& reason) {
