@@ -410,7 +410,10 @@ std::optional<LensRoute> CameraDeviceSession::select(const LensRoute& requested,
     parsed->guardStillExposure = requiresStillExposureGuard(route);
     parsed->cfaBlock = route.sensorLayoutBlock;
     parsed->rawPacked14 = route.lofic;
-    parsed->lateViewfinderResults = route.photoStream.has_value() && route.companionSize.has_value();
+    // Rawr 17U fork: a fixed companion makes the camera's results arrive a frame or more after the RAW image;
+    // the pairer keeps more images waiting (FrameSubmitCoordinator::trimPairer). At 60 fps (vivo S50 Pro
+    // mini) a one-image budget evicts every RAW before its result comes.
+    parsed->lateViewfinderResults = route.companionSize.has_value();
     parsed->photoKeepsCorner = route.photoStream.has_value() && route.photoKeepsCorner;
     parsed->photoCfaBlock = route.photoSensorLayoutBlock;
     parsed->cropLeft = route.cropLeft;
