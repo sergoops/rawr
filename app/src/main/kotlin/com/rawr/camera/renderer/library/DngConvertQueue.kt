@@ -19,7 +19,7 @@ import org.json.JSONObject
 
 /** One file and size waiting to be converted. */
 data class DngConvertTask(val entry: DngEntry, val conversion: DngConversion) {
-    val key: String get() = "${entry.id}:${conversion.name}"
+    val key: String get() = "${entry.key}:${conversion.name}"
 }
 
 data class DngConvertState(
@@ -30,10 +30,20 @@ data class DngConvertState(
     val done: Int = 0,
     val failed: List<Pair<DngConvertTask, String>> = emptyList(),
     /** Tasks that finished, for "Delete originals". */
-    val succeeded: List<DngConvertTask> = emptyList()
+    val succeeded: List<DngConvertTask> = emptyList(),
+    /** Originals that stayed on disk after a failed delete; kept in [succeeded]. */
+    val deletionFailed: List<Pair<DngEntry, String>> = emptyList()
 ) {
     val running: Boolean get() = current != null
     val total: Int get() = done + failed.size + pending.size + (if (current != null) 1 else 0)
+}
+
+/** Updates deletion bookkeeping without touching conversion failures or totals. */
+internal fun reduceDeletion(state: DngConvertState, entry: DngEntry, error: String?): DngConvertState {
+    val errors = state.deletionFailed.filterNot { it.first.key == entry.key }
+    val nextErrors = if (error == null) errors else errors + (entry to error)
+    val nextSucceeded = if (error == null) state.succeeded.filterNot { it.entry.key == entry.key } else state.succeeded
+    return state.copy(succeeded = nextSucceeded, deletionFailed = nextErrors)
 }
 
 /**
@@ -78,9 +88,14 @@ class DngConvertQueue private constructor(private val context: Context) {
      */
     fun deletableOriginals(): List<DngEntry> {
         val state = state.value
-        val failedIds = state.failed.map { it.first.entry.id }.toSet()
-        return state.succeeded.map { it.entry }.distinctBy { it.id }
-            .filter { it.id !in failedIds && !it.conversionOutput }
+        val failedIds = state.failed.map { it.first.entry.key }.toSet()
+        return state.succeeded.map { it.entry }.distinctBy { it.key }
+            .filter { it.key !in failedIds && !it.conversionOutput }
+    }
+
+    /** Removes a source from the deletion offer, or records why deleting it failed. */
+    fun recordDeletion(entry: DngEntry, error: String?) {
+        mutableState.update { reduceDeletion(it, entry, error) }
     }
 
     /** Re-queues tasks left by a previous process. */
@@ -88,10 +103,13 @@ class DngConvertQueue private constructor(private val context: Context) {
         if (state.value.running || state.value.pending.isNotEmpty()) return
         val saved = runCatching { JSONArray(prefs.getString(KEY, "[]")) }.getOrNull() ?: return
         if (saved.length() == 0) return
-        val library = DngLibrary.get(context).entries.value.associateBy { it.id }
+        val library = DngLibrary.get(context).entries.value.associateBy { it.key }
         val tasks = (0 until saved.length()).mapNotNull { i ->
             val o = saved.getJSONObject(i)
-            val entry = library[o.getLong("id")] ?: return@mapNotNull null
+            val key = o.optString("key", "").ifBlank {
+                if (o.has("id")) DngEntry.legacyMediaKey(o.getLong("id")) else ""
+            }
+            val entry = library[key] ?: return@mapNotNull null
             val conversion = runCatching { DngConversion.valueOf(o.getString("conversion")) }.getOrNull() ?: return@mapNotNull null
             DngConvertTask(entry, conversion)
         }
@@ -145,7 +163,7 @@ class DngConvertQueue private constructor(private val context: Context) {
         val state = state.value
         val tasks = listOfNotNull(state.current) + state.pending
         prefs.edit {
-            putString(KEY, JSONArray(tasks.map { JSONObject().put("id", it.entry.id).put("conversion", it.conversion.name) }).toString())
+            putString(KEY, JSONArray(tasks.map { JSONObject().put("key", it.entry.key).put("conversion", it.conversion.name) }).toString())
         }
     }
 

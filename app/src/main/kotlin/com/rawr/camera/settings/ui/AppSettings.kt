@@ -97,7 +97,7 @@ internal fun StorageSettings(
                 SettingsRow(
                     title = "Alternative DNG Save Location",
                     value = dngLocation,
-                    supportingText = "Thumbnails and the DNG library only scan the main shared storage. DNGs saved to an alternative folder or volume stay on disk, but may not appear in the app's thumbnail panel or DNG library.",
+                    supportingText = "Thumbnails still use Save Location. The DNG library also lists DNGs saved in this folder when the folder is accessible.",
                     testTag = SettingsTestTags.row("Storage", "save_location_dng"),
                     onClick = { onPickSaveDirectory(SaveLocationTarget.DngSaveLocation) }
                 )

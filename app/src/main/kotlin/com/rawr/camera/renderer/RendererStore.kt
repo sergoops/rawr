@@ -90,7 +90,8 @@ internal class RendererStore private constructor(private val context: Context) {
     fun cancelPreview() { if (!busy.value) native.cancelRefinement() }
     fun hasInterruptedExport() = exports.hasInterruptedExport()
     fun resumeInterrupted() = exports.resumeInterrupted()
-    fun export(id: String, original: Boolean = false, resume: Boolean = false) = exports.export(id, original, resume)
+    fun export(id: String, original: Boolean = false, resume: Boolean = false, saveLocationId: String? = null) =
+        exports.export(id, original, resume, saveLocationId)
 
     private val mutableBulk = MutableStateFlow(BulkRenderState())
     val bulk = mutableBulk.asStateFlow()
@@ -111,8 +112,9 @@ internal class RendererStore private constructor(private val context: Context) {
                 mutableBulk.update { it.copy(current = name) }
                 try {
                     busy.first { !it }
-                    val job = edit(import(uri, library()), library())
-                    export(job.id, original = true)
+                    val values = library()
+                    val job = edit(import(uri, values), values)
+                    export(job.id, original = true, saveLocationId = values.saveLocationId)
                     busy.first { !it }
                     val left = repository.jobs.value.firstOrNull { it.id == job.id }
                     if (left?.status == "Failed") mutableBulk.update { it.copy(failed = it.failed + "$name: ${left.error}") }
@@ -257,7 +259,7 @@ internal class RendererStore private constructor(private val context: Context) {
         }
         if (job.status != "Complete" && job.output.isNotEmpty()) runCatching {
             val uri = job.output.toUri()
-            if (!output.isPublished(uri)) output.delete(uri)
+            if (uri.authority != android.provider.MediaStore.AUTHORITY || !output.isPublished(uri)) output.delete(uri)
         }
         repository.cancelDraftWrite(job.id)
         assets.release(job)

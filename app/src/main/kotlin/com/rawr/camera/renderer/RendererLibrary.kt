@@ -62,6 +62,7 @@ import com.rawr.camera.renderer.library.DngConvertState
 import com.rawr.camera.renderer.library.DngConvertTask
 import com.rawr.camera.renderer.library.DngEntry
 import com.rawr.camera.renderer.library.DngLibrary
+import kotlinx.coroutines.flow.first
 import com.rawr.camera.ui.icons.Icons
 import com.rawr.camera.ui.icons.rounded.Check
 import com.rawr.camera.ui.icons.rounded.ArrowDropDown
@@ -72,11 +73,11 @@ import com.rawr.camera.ui.icons.rounded.Image
 
 /** Library order; persisted per install. */
 internal enum class LibrarySort(val label: String, val comparator: Comparator<DngEntry>) {
-    Newest("Newest first", compareByDescending<DngEntry> { it.taken }.thenByDescending { it.id }),
-    Oldest("Oldest first", compareBy<DngEntry> { it.taken }.thenBy { it.id }),
+    Newest("Newest first", compareByDescending<DngEntry> { it.takenMs }.thenByDescending { it.key }),
+    Oldest("Oldest first", compareBy<DngEntry> { it.takenMs }.thenBy { it.key }),
     Name("Name", compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }),
     Largest("Largest file", compareByDescending<DngEntry> { it.size }),
-    Resolution("Most megapixels", compareByDescending<DngEntry> { it.width.toLong() * it.height }.thenByDescending { it.taken })
+    Resolution("Most megapixels", compareByDescending<DngEntry> { it.width.toLong() * it.height }.thenByDescending { it.takenMs })
 }
 
 /** Library tabs; each is a filter over the same scan. */
@@ -116,7 +117,10 @@ internal fun RendererLibrary(
     onDismissBulk: () -> Unit,
     onEdit: (RenderJob) -> Unit,
     onRenderOriginal: (RenderJob) -> Unit,
-    onRemove: (RenderJob) -> Unit
+    onRemove: (RenderJob) -> Unit,
+    originalDeletion: OriginalDeletionUiState,
+    onBeginDeleteOriginals: () -> List<DngEntry>?,
+    onFinishDeleteOriginals: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val library = remember { DngLibrary.get(context) }
@@ -130,25 +134,22 @@ internal fun RendererLibrary(
         mutableStateOf(runCatching { LibrarySort.valueOf(prefs.getString("sort", null).orEmpty()) }.getOrDefault(LibrarySort.Newest))
     }
     val deleteOriginals = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            queue.dismissResults()
-            library.requestScan()
-        }
+        onFinishDeleteOriginals(result.resultCode == android.app.Activity.RESULT_OK)
     }
-    var selected by remember { mutableStateOf(emptySet<Long>()) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
     var access by remember { mutableStateOf(mediaAccess(context)) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         access = mediaAccess(context)
-        if (access != MediaAccess.None) library.watch()
+        library.watch()
+        library.requestScan()
     }
     LaunchedEffect(access) {
-        if (access != MediaAccess.None) {
-            library.watch()
-            queue.resume()
-        }
+        library.watch()
+        library.entries.first { it.isNotEmpty() }
+        queue.resume()
     }
     val visible = entries.filter(tab::accepts).sortedWith(sort.comparator)
-    val selection = entries.filter { it.id in selected }
+    val selection = entries.filter { it.key in selected }
 
     Column(Modifier.fillMaxSize().testTag("renderer_library")) {
         PrimaryTabRow(selectedTabIndex = tab.ordinal) {
@@ -171,16 +172,21 @@ internal fun RendererLibrary(
         }
         ConvertStatus(
             convert,
-            deletable = if (convert.running) 0 else queue.deletableOriginals().size,
+            deletable = if (convert.running || originalDeletion.deleting) 0 else queue.deletableOriginals().size,
+            deletionFailed = originalDeletion.failed,
             onCancel = queue::cancelAll,
             onDismiss = queue::dismissResults,
             onDeleteOriginals = {
-                val uris = queue.deletableOriginals().map { it.uri }
-                if (uris.isNotEmpty()) deleteOriginals.launch(
-                    androidx.activity.result.IntentSenderRequest.Builder(
-                        android.provider.MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender
-                    ).build()
-                )
+                val media = onBeginDeleteOriginals()
+                if (media != null) {
+                    runCatching {
+                        deleteOriginals.launch(
+                            androidx.activity.result.IntentSenderRequest.Builder(
+                                android.provider.MediaStore.createDeleteRequest(context.contentResolver, media.map { it.uri }).intentSender
+                            ).build()
+                        )
+                    }.onFailure { onFinishDeleteOriginals(false) }
+                }
             }
         )
         BulkRenderStatus(bulk, onCancel = onCancelBulk, onDismiss = onDismissBulk)
@@ -207,23 +213,23 @@ internal fun RendererLibrary(
                         }
                         Spacer(Modifier.weight(1f))
                         if (tab == LibraryTab.HighRes && visible.isNotEmpty()) TextButton(onClick = {
-                            selected = visible.filter { it.convertible && it.converted.isEmpty() }.map { it.id }.toSet()
+                            selected = visible.filter { it.convertible && it.converted.isEmpty() }.map { it.key }.toSet()
                         }) { Text("Select unconverted") }
                     }
                 }
-                items(visible, key = { "dng_${it.id}" }) { entry ->
-                    val queued = convert.current?.entry?.id == entry.id || convert.pending.any { it.entry.id == entry.id }
+                items(visible, key = { "dng_${it.key}" }) { entry ->
+                    val queued = convert.current?.entry?.key == entry.key || convert.pending.any { it.entry.key == entry.key }
                     LibraryRow(
                         entry = entry,
                         library = library,
                         selecting = selected.isNotEmpty(),
-                        selected = entry.id in selected,
+                        selected = entry.key in selected,
                         queued = queued,
                         enabled = !busy && !loading,
                         onClick = {
-                            if (selected.isNotEmpty()) selected = selected.toggle(entry.id) else onOpen(entry)
+                            if (selected.isNotEmpty()) selected = selected.toggle(entry.key) else onOpen(entry)
                         },
-                        onLongClick = { selected = selected.toggle(entry.id) }
+                        onLongClick = { selected = selected.toggle(entry.key) }
                     )
                 }
                 if (visible.isEmpty() && !(tab.showsJobs && jobs.isNotEmpty())) item(key = "empty") {
@@ -247,7 +253,7 @@ internal fun RendererLibrary(
     }
 }
 
-private fun Set<Long>.toggle(id: Long) = if (id in this) this - id else this + id
+private fun Set<String>.toggle(id: String) = if (id in this) this - id else this + id
 
 private enum class MediaAccess { None, Partial, Full }
 
@@ -265,8 +271,8 @@ private fun AccessCard(access: MediaAccess, onRequest: () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (access == MediaAccess.None) "Allow photo access to list the DNGs on this phone."
-                else "Only selected photos are shared with Rawr.",
+                if (access == MediaAccess.None) "Allow photo access to list DNGs on this phone. The DNG library also lists DNG save folders."
+                else "Only selected photos are shared with Rawr. The DNG library also lists DNG save folders.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f)
             )
@@ -327,13 +333,13 @@ private fun LibraryRow(
     onLongClick: () -> Unit
 ) {
     // Starts as soon as the row is visible; the thumbnail reads its own orientation.
-    val thumbnail by produceState<Bitmap?>(null, entry.id, entry.modified, entry.error.isBlank()) {
+    val thumbnail by produceState<Bitmap?>(null, entry.key, entry.modifiedMs, entry.error.isBlank()) {
         value = if (entry.error.isBlank()) library.thumbnail(entry) else null
     }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth().testTag("library_${entry.id}")
+        modifier = Modifier.fillMaxWidth().testTag("library_${entry.key}")
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(enabled = enabled || selecting, onClick = onClick, onLongClick = onLongClick)
     ) {
@@ -411,11 +417,12 @@ private fun EmptyLibrary(tab: LibraryTab, scanning: Boolean, onImport: () -> Uni
 private fun ConvertStatus(
     state: DngConvertState,
     deletable: Int,
+    deletionFailed: List<Pair<DngEntry, String>>,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
     onDeleteOriginals: () -> Unit
 ) {
-    if (!state.running && state.done == 0 && state.failed.isEmpty()) return
+    if (!state.running && state.done == 0 && state.failed.isEmpty() && deletionFailed.isEmpty()) return
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -451,6 +458,9 @@ private fun ConvertStatus(
                 }
                 state.failed.forEach { (task, reason) ->
                     Text("${task.entry.name}: $reason", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                deletionFailed.forEach { (entry, reason) ->
+                    Text("Couldn't delete ${entry.name}: $reason", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
             }
         }
