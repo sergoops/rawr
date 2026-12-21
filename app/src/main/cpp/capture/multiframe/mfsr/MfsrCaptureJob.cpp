@@ -127,6 +127,58 @@ std::uint64_t readMemAvailableBytes() {
 
 }  // namespace
 
+bool MfsrCaptureJob::Published::claim(Role role) noexcept {
+    std::atomic<bool>* flag = role == Role::Base    ? &baseClaimed
+                              : role == Role::Merged ? &mergedClaimed
+                                                     : &jpegClaimed;
+    return !flag->exchange(true, std::memory_order_acq_rel);
+}
+
+void MfsrCaptureJob::Published::emitDng(Role role, const rawrcam::encoding::dng::DngWriteCompletion& done) {
+    if ((role == Role::Base && !wantBase) || (role == Role::Merged && !wantMerged) || role == Role::Jpeg) return;
+    if (!claim(role)) return;
+    __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+        "BURST_DNG_DONE requestId=%llu name=%s success=%d writeMs=%.1f fsyncMs=%.1f",
+        static_cast<unsigned long long>(done.requestId), done.displayName.c_str(),
+        done.success ? 1 : 0, done.writeMs, done.fsyncMs);
+    std::ostringstream out;
+    out << done.requestId << '\t' << (done.success ? 1 : 0) << '\t' << done.displayName << '\t' << done.error;
+    dngBox->push(out.str());
+}
+
+void MfsrCaptureJob::Published::failDng(Role role, const std::string& error) {
+    if ((role == Role::Base && !wantBase) || (role == Role::Merged && !wantMerged) || role == Role::Jpeg) return;
+    if (!claim(role)) return;
+    rawrcam::encoding::dng::DngWriteCompletion done{};
+    done.requestId = requestId;
+    done.displayName = role == Role::Base ? baseName : mergedName;
+    done.error = error;
+    __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
+        "BURST_DNG_DONE requestId=%llu name=%s success=%d writeMs=%.1f fsyncMs=%.1f",
+        static_cast<unsigned long long>(done.requestId), done.displayName.c_str(),
+        done.success ? 1 : 0, done.writeMs, done.fsyncMs);
+    std::ostringstream out;
+    out << done.requestId << '\t' << (done.success ? 1 : 0) << '\t' << done.displayName << '\t' << done.error;
+    dngBox->push(out.str());
+}
+
+void MfsrCaptureJob::Published::emitJpeg(const rawrcam::encoding::jpeg::JpegWriteCompletion& done) {
+    if (!wantJpeg) return;
+    if (!claim(Role::Jpeg)) return;
+    std::ostringstream out;
+    out << done.requestId << '\t' << (done.success ? 1 : 0) << '\t' << done.displayName << '\t' << done.error
+        << '\t' << (done.filmFallbackMemory ? 1 : 0);
+    jpegBox->push(out.str());
+}
+
+void MfsrCaptureJob::Published::failJpeg(const std::string& error) {
+    if (!wantJpeg) return;
+    if (!claim(Role::Jpeg)) return;
+    std::ostringstream out;
+    out << requestId << '\t' << 0 << '\t' << jpegName << '\t' << error << '\t' << 0;
+    jpegBox->push(out.str());
+}
+
 void MfsrCaptureJob::run() noexcept {
     const std::uint64_t requestId = work_->requestId;
     diagnostics::CaptureStageTimer jobTiming("burst_process_and_outputs", requestId);
@@ -134,7 +186,16 @@ void MfsrCaptureJob::run() noexcept {
                       jpegName = work_->mergedJpeg.output.displayName;
     const bool wantBase = work_->baseDng.outputFd.valid(), wantMerged = work_->mergedDng.outputFd.valid(),
                wantJpeg = work_->jpegRequested;
-    Published published;
+    auto published = std::make_shared<Published>();
+    published->requestId = requestId;
+    published->baseName = baseName;
+    published->mergedName = mergedName;
+    published->jpegName = jpegName;
+    published->wantBase = wantBase;
+    published->wantMerged = wantMerged;
+    published->wantJpeg = wantJpeg;
+    published->dngBox = &context_.dngBox;
+    published->jpegBox = &context_.jpegBox;
     std::string error;
     try {
         runStages(published);
@@ -145,18 +206,17 @@ void MfsrCaptureJob::run() noexcept {
         error = "multiframe_job_failed";
     }
     LOGE("MULTIFRAME_JOB_FAIL requestId=%llu %s", static_cast<unsigned long long>(requestId), error.c_str());
-    // Unwinding closed every output descriptor the stages still held.
-    const std::string prefix = std::to_string(requestId) + "\t0\t";
+    // Unwinding joined every writer and closed every output descriptor still held.
     try {
-        if (wantBase && !published.base) context_.dngBox.push(prefix + baseName + "\t" + error);
-        if (wantMerged && !published.merged) context_.dngBox.push(prefix + mergedName + "\t" + error);
-        if (wantJpeg && !published.jpeg) context_.jpegBox.push(prefix + jpegName + "\t" + error + "\t0");
+        published->failDng(Published::Role::Base, error);
+        published->failDng(Published::Role::Merged, error);
+        published->failJpeg(error);
     } catch (...) {
         LOGE("MULTIFRAME_JOB_FAIL completions not published requestId=%llu", static_cast<unsigned long long>(requestId));
     }
 }
 
-void MfsrCaptureJob::runStages(Published& published) {
+void MfsrCaptureJob::runStages(std::shared_ptr<Published> publishedPtr) {
     auto& ctx = context_;
     auto& work = work_;
     const std::uint64_t requestId = work->requestId;
@@ -230,7 +290,7 @@ void MfsrCaptureJob::runStages(Published& published) {
     // develops like a single still once the arena is released. Larger frames (vivo 200 MP) stay DNG-only.
     const bool stripJpeg =
         stripMode && work->jpegRequested && std::uint64_t(ctx.rawWidth) * ctx.rawHeight <= kStripMergePixels;
-    bool stripJpegPublished = !stripJpeg;
+    bool stripJpegHandled = !stripJpeg;
     // Rexture JPEG from its own RGB (setting "JPEG demosaic: Rexture native"); the DNG is the mosaic either way.
     const bool nativeRgb = work->tuning.mergeAlgorithm == kMergeAlgorithmRexture && jpegRequested &&
                            mergedJpeg.develop.multiframeNativeRgb;
@@ -313,40 +373,11 @@ void MfsrCaptureJob::runStages(Published& published) {
     const std::string baseDisplayName = baseDng.displayName;
     const std::string mergedDisplayName = mergedDng.displayName;
     const std::string jpegDisplayName = mergedJpeg.output.displayName;
-    auto publishDng = [&](const DngWriteCompletion& done) {
-        __android_log_print(ANDROID_LOG_INFO, "RawrCamNative",
-            "BURST_DNG_DONE requestId=%llu name=%s success=%d writeMs=%.1f fsyncMs=%.1f",
-            static_cast<unsigned long long>(done.requestId), done.displayName.c_str(),
-            done.success ? 1 : 0, done.writeMs, done.fsyncMs);
-        std::ostringstream out;
-        out << done.requestId << '\t' << (done.success ? 1 : 0) << '\t' << done.displayName << '\t' << done.error;
-        ctx.dngBox.push(out.str());
-        if (done.displayName == baseDisplayName) published.base = true;
-        if (done.displayName == mergedDisplayName) published.merged = true;
-    };
-    const bool wantBase = baseDng.outputFd.valid(), wantMerged = mergedDng.outputFd.valid();
     auto failDng = [&](const std::string& displayName, const std::string& error) {
-        if ((displayName == baseDisplayName && !wantBase) || (displayName == mergedDisplayName && !wantMerged)) return;
-        DngWriteCompletion done{};
-        done.requestId = requestId;
-        done.displayName = displayName;
-        done.error = error;
-        publishDng(done);
+        publishedPtr->failDng(displayName == baseDisplayName ? Published::Role::Base : Published::Role::Merged, error);
     };
-    auto publishJpeg = [&](const JpegWriteCompletion& done) {
-        std::ostringstream out;
-        out << done.requestId << '\t' << (done.success ? 1 : 0) << '\t' << done.displayName << '\t' << done.error
-            << '\t' << (done.filmFallbackMemory ? 1 : 0);
-        ctx.jpegBox.push(out.str());
-        published.jpeg = true;
-    };
-    auto failJpeg = [&](const std::string& error) {
-        JpegWriteCompletion done{};
-        done.requestId = requestId;
-        done.displayName = jpegDisplayName;
-        done.error = error;
-        publishJpeg(done);
-    };
+    auto publishJpeg = [&](const JpegWriteCompletion& done) { publishedPtr->emitJpeg(done); };
+    auto failJpeg = [&](const std::string& error) { publishedPtr->failJpeg(error); };
     if (stripMode && work->jpegRequested && !stripJpeg) {
         mergedJpeg.output.outputFd.reset();
         failJpeg("strip_merge_dng_only");
@@ -386,13 +417,8 @@ void MfsrCaptureJob::runStages(Published& published) {
 
     DngCaptureWriter baseWriter;
     DngCaptureWriter mergedWriter;
-    bool baseStarted = false;
-    bool mergedStarted = false;
     const bool baseRequested = baseDng.outputFd.valid();
     const bool mergedRequested = mergedDng.outputFd.valid();
-    bool basePublished = !baseRequested;
-    bool mergedPublished = !mergedRequested;
-    bool jpegPublished = !jpegRequested;
     bool rzslDumpAttempted = false;
     // Noise is fitted from the burst at merge time; offline replay re-fits it
     // (--noise-source burst), so the replay record carries the legacy model.
@@ -487,21 +513,20 @@ void MfsrCaptureJob::runStages(Published& published) {
                         baseReadMs = wallMs(baseReadBegin);
                     }
                     rawrcam::capture::persistence::attachFrameRecipes(*context, *baseFrame);
-                    baseStarted = baseWriter.start(baseFrame, std::move(*context));
-                    if (!baseStarted) {
+                    if (!baseWriter.start(baseFrame, std::move(*context),
+                                          [publishedPtr](const DngWriteCompletion& done) {
+                                              publishedPtr->emitDng(Published::Role::Base, done);
+                                          })) {
                         failDng(baseDisplayName, "base_dng_start_rejected");
-                        basePublished = true;
                     }
                 } catch (const std::exception& e) {
                     context->outputFd.reset();
                     failDng(baseDisplayName, std::string("base_output_failed: ") + e.what());
-                    basePublished = true;
                 }
             };
         } catch (const std::exception& e) {
             baseDng.outputFd.reset();
             failDng(baseDisplayName, std::string("base_output_failed: ") + e.what());
-            basePublished = true;
         }
 
     std::optional<rawr::raw_gpu_pipeline::BurstRunResult> mergeResult;
@@ -620,7 +645,7 @@ void MfsrCaptureJob::runStages(Published& published) {
             LOGE("MULTIFRAME_STRIP_JPEG_FAIL %s", e.what());
         }
         stripJpegFrame.reset();
-        stripJpegPublished = true;
+        stripJpegHandled = true;
     };
     try {
         auto& coordinator = ctx.burstCoordinator;
@@ -826,7 +851,7 @@ void MfsrCaptureJob::runStages(Published& published) {
                 mergedJpeg.output.outputFd.reset();
                 failJpeg(std::string("strip_jpeg_failed: ") + e.what());
                 LOGE("MULTIFRAME_STRIP_JPEG_FAIL %s", e.what());
-                stripJpegPublished = true;
+                stripJpegHandled = true;
             }
         // Merge timings feed both horizons (merged DNG and JPEG). Populate
         // here — not inside the merged-DNG gate below — so JPEG-only captures
@@ -955,20 +980,19 @@ void MfsrCaptureJob::runStages(Published& published) {
                 }
                 auto context = std::move(mergedDng);
                 rawrcam::capture::persistence::attachFrameRecipes(context, *mergedFrame);
-                mergedStarted = mergedWriter.start(mergedFrame, std::move(context));
-                if (!mergedStarted) {
+                if (!mergedWriter.start(mergedFrame, std::move(context),
+                                        [publishedPtr](const DngWriteCompletion& done) {
+                                            publishedPtr->emitDng(Published::Role::Merged, done);
+                                        })) {
                     failDng(mergedDisplayName, "merged_dng_start_rejected");
-                    mergedPublished = true;
                 }
             } catch (const std::exception& e) {
                 mergedDng.outputFd.reset();
                 failDng(mergedDisplayName, std::string("merged_projection_failed: ") + e.what());
-                mergedPublished = true;
             }
         } else if (mergedRequested) {
             mergedDng.outputFd.reset();
             failDng(mergedDisplayName, "merged_projection_unavailable");
-            mergedPublished = true;
         }
 
         // Keep only the packed merged CFA + clip mask for multiframe JPEG, so merge
@@ -1408,7 +1432,6 @@ void MfsrCaptureJob::runStages(Published& published) {
                     fallback.error = "film_memory_saved_as_dng";
                     fallback.filmFallbackMemory = true;
                     publishJpeg(fallback);
-                    jpegPublished = true;
                     rendered.releasePixels();
                 } else {
                     if (!renderedDone->success) {
@@ -1523,7 +1546,6 @@ void MfsrCaptureJob::runStages(Published& published) {
                         }
                     }
                     publishJpeg(*jpegDone);
-                    jpegPublished = true;
                     rendered.releasePixels();
                 }
             } catch (const std::exception& e) {
@@ -1532,39 +1554,20 @@ void MfsrCaptureJob::runStages(Published& published) {
                 // the persistent engine: start() rejects while mapped_ is set.
                 rendered.releasePixels();
                 failJpeg(std::string("merged_jpeg_failed: ") + e.what());
-                jpegPublished = true;
             }
         }
         dumpRzsl();
     } catch (const std::exception& e) {
         mergedDng.outputFd.reset();
-        if (!mergedPublished) {
-            failDng(mergedDisplayName, std::string("merge_failed: ") + e.what());
-            mergedPublished = true;
-        }
+        failDng(mergedDisplayName, std::string("merge_failed: ") + e.what());
         mergedJpeg.output.outputFd.reset();
-        if (!jpegPublished) {
-            failJpeg(std::string("merge_failed: ") + e.what());
-            jpegPublished = true;
-        }
+        if (jpegRequested) failJpeg(std::string("merge_failed: ") + e.what());
         rawrcam::diagnostics::RuntimeTraceRecorder::instance().record(
             rawrcam::diagnostics::RuntimeTraceStage::MultiframeFail, 0, 0, -1, 0, 0, 1u, 0);
         LOGE("MULTIFRAME_GPU_FAIL %s", e.what());
     }
     dumpRzsl();
 
-    auto awaitDng = [&](DngCaptureWriter& writer, bool started, bool& published) {
-        if (!started || published) return;
-        std::optional<DngWriteCompletion> done;
-        while (!done) {
-            done = writer.pollCompletion();
-            if (!done) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-        }
-        publishDng(*done);
-        published = true;
-    };
     // The strip JPEG develops while the merged DNG writes (the writer keeps its own reference to the frame).
     if (stripJpegFrame) {
         mergedFrame.reset();
@@ -1572,18 +1575,19 @@ void MfsrCaptureJob::runStages(Published& published) {
         runStripJpeg();
     }
     if (startBaseDng) std::exchange(startBaseDng, {})();  // the merge failed before it: the base frame still goes out
-    awaitDng(baseWriter, baseStarted, basePublished);
-    awaitDng(mergedWriter, mergedStarted, mergedPublished);
-    if (!basePublished) failDng(baseDisplayName, "base_dng_not_started");
-    if (!mergedPublished) {
-        mergedDng.outputFd.reset();
-        failDng(mergedDisplayName, "merged_dng_not_started");
-    }
-    if (!jpegPublished && jpegRequested) {
+    // The writers invoke their completion callbacks on their own threads; join
+    // them before leaving so every publication claim is complete and the job
+    // state they reference is still alive.
+    baseWriter.waitCompletion();
+    mergedWriter.waitCompletion();
+    failDng(baseDisplayName, "base_dng_not_started");
+    mergedDng.outputFd.reset();
+    failDng(mergedDisplayName, "merged_dng_not_started");
+    if (jpegRequested && !publishedPtr->jpegDone()) {
         mergedJpeg.output.outputFd.reset();
         failJpeg("merged_jpeg_not_started");
     }
-    if (!stripJpegPublished) {
+    if (stripJpeg && !stripJpegHandled) {
         mergedJpeg.output.outputFd.reset();
         failJpeg("strip_jpeg_not_started");
     }

@@ -3,6 +3,7 @@
 #include "geometry/CfaPattern.h"
 
 #include "color/DcpProfile.h"
+#include "encoding/dng/DngCaptureWriter.h"
 #include <filesystem>
 #include <fstream>
 
@@ -10,6 +11,7 @@
 #include <tiny_dng_ljpeg92_v2.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <array>
 #include <cstdint>
@@ -17,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <unistd.h>
 #include <memory>
 #include <random>
 #include <string>
@@ -743,5 +746,42 @@ int main() {
     if (rawrcam::encoding::dng::makeTinyDngWriteParams(bad, capture, &error) ||
         error.find("unresolved stored RAW geometry") == std::string::npos)
         return 3;
+
+    // Async writer completion callback: invoked once from the worker without
+    // polling, after the report is final; waitCompletion joins that invocation.
+    {
+        char path[] = "/tmp/rawr_dng_writer_test_XXXXXX";
+        const int fd = mkstemp(path);
+        if (fd < 0) return 30;
+        ::unlink(path);
+        auto frame = std::make_shared<rawrcam::imaging::RawSnapshot>(makeFrame(true));
+        frame->requestId = 4242;
+        auto writerContext = capture;
+        writerContext.compression = rawrcam::encoding::dng::DngCompression::LosslessJpeg;
+        writerContext.outputFd = rawrcam::encoding::OutputFd(fd);
+        std::atomic<int> callbacks{0};
+        std::string callbackError;
+        std::atomic<bool> callbackMatched{false};
+        rawrcam::encoding::dng::DngCaptureWriter writer;
+        const bool started = writer.start(frame, std::move(writerContext),
+            [&](const rawrcam::encoding::dng::DngWriteCompletion& done) {
+                ++callbacks;
+                callbackError = done.error;
+                callbackMatched = done.requestId == 4242 && done.success && done.fileBytes > 0;
+            });
+        if (!started) return 31;
+        writer.waitCompletion();
+        if (callbacks.load() != 1 || !callbackMatched.load() || writer.busy()) {
+            std::cerr << "writer callback: count=" << callbacks.load() << " error=" << callbackError << "\n";
+            return 32;
+        }
+        std::atomic<int> rejectedCallbacks{0};
+        rawrcam::encoding::dng::DngCaptureWriter rejected;
+        if (rejected.start(nullptr, rawrcam::encoding::dng::DngCaptureContext{},
+                           [&](const rawrcam::encoding::dng::DngWriteCompletion&) { ++rejectedCallbacks; }) ||
+            rejectedCallbacks.load() != 0)
+            return 33;
+        std::cout << "DNG_CAPTURE_WRITER_CALLBACK_PASS\n";
+    }
     return 0;
 }

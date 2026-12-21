@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -34,8 +35,14 @@ class DngCaptureWriter final {
     DngCaptureWriter& operator=(const DngCaptureWriter&) = delete;
 
     // Consumes outputFd on every outcome, including start rejection.
-    bool start(std::shared_ptr<const rawrcam::imaging::RawSnapshot> frame, DngCaptureContext context);
+    // `onComplete` is invoked once from the writer thread after the payload is
+    // finalized, fsynced, and the descriptor is closed, before the worker exits.
+    using CompletionCallback = std::function<void(const DngWriteCompletion&)>;
+    bool start(std::shared_ptr<const rawrcam::imaging::RawSnapshot> frame, DngCaptureContext context,
+               CompletionCallback onComplete = {});
     std::optional<DngWriteCompletion> pollCompletion();
+    // Waits for the worker to finish without consuming the completion.
+    void waitCompletion() noexcept;
     bool busy() const noexcept;
 
    private:

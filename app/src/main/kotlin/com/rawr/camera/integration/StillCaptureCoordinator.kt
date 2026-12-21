@@ -64,6 +64,7 @@ class StillCaptureCoordinator(
     private val requestStates = ConcurrentHashMap<Long, RequestState>()
     private val fallbackAliases = ConcurrentHashMap<Long, Long>()
     private val finishedEvents = mutableListOf<CompletionEvent>()
+    private val publicationQueue = StillPublicationQueue()
 
     private var closeWhenDrained: (() -> Unit)? = null
     private var closing = false
@@ -368,6 +369,7 @@ class StillCaptureCoordinator(
             outputs.discardPublishedTargets(output)
         } else {
             outputs.register(requestId, output)
+            publicationQueue.begin(requestId, publicationTargets(output, jpegExpected = jpegFd >= 0))
             requestStates[requestId] =
                 RequestState(
                     jpegRequested = output.jpeg != null,
@@ -425,6 +427,7 @@ class StillCaptureCoordinator(
             pressHandled(id != 0L)
             if (id == 0L) { outputs.releaseRecovery(output); releaseCapture(); return }
             outputs.register(id, output)
+            publicationQueue.begin(id, publicationTargets(output, jpegExpected = output.jpeg != null))
             requestStates[id] = RequestState(output.jpeg != null, remainingDngs = output.requestedDngCount, fallback = output.fallback)
             recoveredEvents += CompletionEvent(id, CompletionEvent.Artifact.Queued, true, output.jpeg != null)
             Log.i(TAG, "Resuming persisted capture: ${output.jobName} requestId=$id")
@@ -436,96 +439,183 @@ class StillCaptureCoordinator(
         runCatching { recoverPending() }.onFailure { Log.e(TAG, "Capture recovery unavailable", it) }
         val events = recoveredEvents.toMutableList()
         recoveredEvents.clear()
-        preview.pollDngWriteCompletion().takeIf { it.isNotBlank() }?.let { raw ->
-            val parts = raw.split('\t', limit = 4)
-            val nativeId = parts.getOrNull(0)?.toLongOrNull() ?: return@let
-            val requestId = fallbackAliases[nativeId] ?: nativeId
-            val success = parts.getOrNull(1) == "1"
-            val displayName = parts.getOrNull(2).orEmpty()
-            if (!success) {
-                Log.e(TAG, "DNG capture failed for $displayName: ${parts.getOrNull(3).orEmpty()}")
-                runCatching { outputs.recordFailure(requestId, parts.getOrNull(3).orEmpty()) }
-            }
-            val state = requestStates[requestId] ?: return@let
-            if (state.remainingDngs == 0 || !state.completedDngNames.add(displayName)) return@let
-            val publishStartedNs = if (BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtimeNanos() else 0L
-            val publication = outputs.completeDng(requestId, displayName, success)
-            if (BuildConfig.DEBUG) Log.i(TAG, "CAPTURE_DNG_PUBLISHED requestId=$requestId name=$displayName success=${publication.success} " +
-                "publishMs=${(android.os.SystemClock.elapsedRealtimeNanos() - publishStartedNs) / 1e6} " +
-                "clickElapsedMs=${state.requestedAtNs?.let { (android.os.SystemClock.elapsedRealtimeNanos() - it) / 1e6 }}")
-            if (publication.success) onDngPublished()
-            state.let { state ->
-                state.allDngsSuccessful = state.allDngsSuccessful && publication.success
-                if (state.remainingDngs > 0) state.remainingDngs -= 1
-                if (publication.allDone || state.remainingDngs == 0) {
-                    state.dngDone = true
-                    events +=
-                        CompletionEvent(
-                            requestId,
-                            CompletionEvent.Artifact.Dng,
-                            state.allDngsSuccessful
-                        )
-                    finishRequestIfDone(requestId)
-                }
-            }
-        }
-        preview.pollJpegWriteCompletion().takeIf { it.isNotBlank() }?.let { raw ->
-            val parts = raw.split('\t', limit = 5)
-            val nativeId = parts.getOrNull(0)?.toLongOrNull() ?: return@let
-            val requestId = fallbackAliases[nativeId] ?: nativeId
-            val success = parts.getOrNull(1) == "1"
-            if (!success && parts.getOrNull(4) != "1") {
-                Log.e(TAG, "JPEG capture failed: ${parts.getOrNull(3).orEmpty()}")
-                runCatching { outputs.recordFailure(requestId, parts.getOrNull(3).orEmpty()) }
-            }
-            val filmFallbackMemory = parts.getOrNull(4) == "1"
-            val state = requestStates[requestId] ?: return@let
-            if (filmFallbackMemory && state.jpegRequested) {
-                state.fallback = true
-                val replacement = try { outputs.useDngFallback(requestId) }
-                    catch (error: Exception) {
-                        Log.e(TAG, "DNG substitution deferred; retaining capture input", error)
-                        outputs.deferFallback(requestId, error.message ?: "fallback_preparation_failed")
-                        state.allDngsSuccessful = false
-                        null
-                    }
-                state.jpegDone = true
-                if (replacement != null) {
-                    state.dngDone = false
-                    state.remainingDngs = 1
-                    val id = preview.recoverStill(replacement.jobName, replacement.multiframe,
-                        replacement.dng?.fd ?: -1, replacement.mergedDng?.fd ?: -1, -1)
-                    if (id != 0L) fallbackAliases[id] = requestId
-                    else {
-                        outputs.completeDng(requestId, requireNotNull(replacement.primaryDng).displayName, false)
-                        state.dngDone = true
-                        state.allDngsSuccessful = false
-                    }
-                }
-                outputs.completeJpeg(requestId, false) // Skipped JPEG is terminal, not retryable.
-            } else {
-                val publication = outputs.completeJpeg(requestId, success)
-                state.requestedAtNs?.let { requested ->
-                    val publishedAtNs = android.os.SystemClock.elapsedRealtimeNanos()
-                    Log.i(TAG, "CAPTURE_JPEG_PUBLISHED requestId=$requestId success=${publication.success} " +
-                        "requestedNs=$requested publishedNs=$publishedAtNs elapsedMs=${(publishedAtNs - requested) / 1_000_000.0}")
-                }
-                publication.uri?.let(onJpegPublished)
-                state.jpegDone = true
-                state.jpegSuccessful = !state.jpegRequested || publication.success
-                events += CompletionEvent(requestId, CompletionEvent.Artifact.Jpeg, publication.success)
-            }
-            finishRequestIfDone(requestId)
+        val touched = LinkedHashSet<Long>()
+        drainDngEvents(touched)
+        drainJpegEvents(touched)
+        for (requestId in touched) {
+            val state = requestStates[requestId] ?: continue
+            advancePublication(requestId, state, events)
         }
         events += finishedEvents
         finishedEvents.clear()
         return events
     }
 
+    private fun publicationTargets(
+        output: StillOutputStore.PreparedCapture,
+        jpegExpected: Boolean
+    ): List<StillPublicationQueue.Target> = buildList {
+        // Conditional DNG is absent from the native request until a
+        // film-memory JPEG fallback promotes it; the journal still lists it.
+        if (output.dng != null && !(output.conditionalDng && !output.multiframe))
+            add(StillPublicationQueue.Target.Dng(output.dng.displayName, merged = false))
+        if (output.mergedDng != null && !(output.conditionalDng && output.multiframe))
+            add(StillPublicationQueue.Target.Dng(output.mergedDng.displayName, merged = true))
+        if (jpegExpected) {
+            val name = output.jpeg?.displayName
+                ?: output.jobName.removeSuffix(".dng") + ".diagnostic.jpg"
+            add(StillPublicationQueue.Target.Jpeg(name))
+        }
+    }
+
+    private fun drainDngEvents(touched: MutableSet<Long>) {
+        repeat(64) {
+            val raw = preview.pollDngWriteCompletion()
+            if (raw.isBlank()) return
+            val parts = raw.split('\t', limit = 4)
+            val nativeId = parts.getOrNull(0)?.toLongOrNull() ?: return@repeat
+            val requestId = fallbackAliases[nativeId] ?: nativeId
+            val success = parts.getOrNull(1) == "1"
+            val displayName = parts.getOrNull(2).orEmpty()
+            val error = parts.getOrNull(3).orEmpty()
+            if (!success) {
+                Log.e(TAG, "DNG capture failed for $displayName: $error")
+                runCatching { outputs.recordFailure(requestId, error) }
+            }
+            if (requestStates[requestId] == null) return@repeat
+            val completion = StillPublicationQueue.DngCompletion(displayName, success, error)
+            when (publicationQueue.offerDng(requestId, completion)) {
+                StillPublicationQueue.OfferResult.Accepted -> touched.add(requestId)
+                StillPublicationQueue.OfferResult.Duplicate -> Unit
+                StillPublicationQueue.OfferResult.NoTarget ->
+                    Log.w(TAG, "Ignoring unexpected DNG completion requestId=$requestId name=$displayName")
+            }
+        }
+    }
+
+    private fun drainJpegEvents(touched: MutableSet<Long>) {
+        repeat(64) {
+            val raw = preview.pollJpegWriteCompletion()
+            if (raw.isBlank()) return
+            val parts = raw.split('\t', limit = 5)
+            val nativeId = parts.getOrNull(0)?.toLongOrNull() ?: return@repeat
+            val requestId = fallbackAliases[nativeId] ?: nativeId
+            val success = parts.getOrNull(1) == "1"
+            val error = parts.getOrNull(3).orEmpty()
+            val filmFallbackMemory = parts.getOrNull(4) == "1"
+            if (!success && !filmFallbackMemory) {
+                Log.e(TAG, "JPEG capture failed: $error")
+                runCatching { outputs.recordFailure(requestId, error) }
+            }
+            if (requestStates[requestId] == null) return@repeat
+            val completion = StillPublicationQueue.JpegCompletion(success, error, filmFallbackMemory)
+            when (publicationQueue.offerJpeg(requestId, completion)) {
+                StillPublicationQueue.OfferResult.Accepted -> touched.add(requestId)
+                StillPublicationQueue.OfferResult.Duplicate -> Unit
+                StillPublicationQueue.OfferResult.NoTarget ->
+                    Log.w(TAG, "Ignoring unexpected JPEG completion requestId=$requestId")
+            }
+        }
+    }
+
+    private fun advancePublication(
+        requestId: Long,
+        state: RequestState,
+        events: MutableList<CompletionEvent>
+    ) {
+        while (true) {
+            when (val next = publicationQueue.next(requestId)) {
+                null -> return
+                is StillPublicationQueue.Ready.Dng ->
+                    processDngCompletion(requestId, state, next.completion, events)
+                is StillPublicationQueue.Ready.Jpeg ->
+                    processJpegCompletion(requestId, state, next.completion, events)
+            }
+            if (requestStates[requestId] !== state) return
+        }
+    }
+
+    private fun processDngCompletion(
+        requestId: Long,
+        state: RequestState,
+        completion: StillPublicationQueue.DngCompletion,
+        events: MutableList<CompletionEvent>
+    ) {
+        val success = completion.success
+        val displayName = completion.displayName
+        if (state.remainingDngs == 0 || !state.completedDngNames.add(displayName)) return
+        val publishStartedNs = if (BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtimeNanos() else 0L
+        val publication = outputs.completeDng(requestId, displayName, success)
+        if (BuildConfig.DEBUG) Log.i(TAG, "CAPTURE_DNG_PUBLISHED requestId=$requestId name=$displayName success=${publication.success} " +
+            "publishMs=${(android.os.SystemClock.elapsedRealtimeNanos() - publishStartedNs) / 1e6} " +
+            "clickElapsedMs=${state.requestedAtNs?.let { (android.os.SystemClock.elapsedRealtimeNanos() - it) / 1e6 }}")
+        if (publication.success) onDngPublished()
+        state.allDngsSuccessful = state.allDngsSuccessful && publication.success
+        if (state.remainingDngs > 0) state.remainingDngs -= 1
+        if (publication.allDone || state.remainingDngs == 0) {
+            state.dngDone = true
+            events += CompletionEvent(
+                requestId,
+                CompletionEvent.Artifact.Dng,
+                state.allDngsSuccessful
+            )
+            finishRequestIfDone(requestId)
+        }
+    }
+
+    private fun processJpegCompletion(
+        requestId: Long,
+        state: RequestState,
+        completion: StillPublicationQueue.JpegCompletion,
+        events: MutableList<CompletionEvent>
+    ) {
+        if (completion.filmFallbackMemory && state.jpegRequested) {
+            state.fallback = true
+            val replacement = try { outputs.useDngFallback(requestId) }
+                catch (error: Exception) {
+                    Log.e(TAG, "DNG substitution deferred; retaining capture input", error)
+                    outputs.deferFallback(requestId, error.message ?: "fallback_preparation_failed")
+                    state.allDngsSuccessful = false
+                    null
+                }
+            state.jpegDone = true
+            if (replacement != null) {
+                state.dngDone = false
+                state.remainingDngs = 1
+                val id = preview.recoverStill(replacement.jobName, replacement.multiframe,
+                    replacement.dng?.fd ?: -1, replacement.mergedDng?.fd ?: -1, -1)
+                if (id != 0L) {
+                    fallbackAliases[id] = requestId
+                    publicationQueue.expectFallbackDng(
+                        requestId, requireNotNull(replacement.primaryDng).displayName, replacement.multiframe
+                    )
+                } else {
+                    outputs.completeDng(requestId, requireNotNull(replacement.primaryDng).displayName, false)
+                    state.dngDone = true
+                    state.allDngsSuccessful = false
+                }
+            }
+            outputs.completeJpeg(requestId, false) // Skipped JPEG is terminal, not retryable.
+        } else {
+            val publication = outputs.completeJpeg(requestId, completion.success)
+            state.requestedAtNs?.let { requested ->
+                val publishedAtNs = android.os.SystemClock.elapsedRealtimeNanos()
+                Log.i(TAG, "CAPTURE_JPEG_PUBLISHED requestId=$requestId success=${publication.success} " +
+                    "requestedNs=$requested publishedNs=$publishedAtNs elapsedMs=${(publishedAtNs - requested) / 1_000_000.0}")
+            }
+            publication.uri?.let(onJpegPublished)
+            state.jpegDone = true
+            state.jpegSuccessful = !state.jpegRequested || publication.success
+            events += CompletionEvent(requestId, CompletionEvent.Artifact.Jpeg, publication.success)
+        }
+        finishRequestIfDone(requestId)
+    }
+
     private fun finishRequestIfDone(requestId: Long) {
         val state = requestStates[requestId] ?: return
         if (!state.dngDone || !state.jpegDone) return
         if (requestStates.remove(requestId, state)) {
+            publicationQueue.forget(requestId)
             fallbackAliases.entries.removeAll { it.value == requestId }
             val success = state.allDngsSuccessful && (state.fallback || state.jpegSuccessful)
             if (BuildConfig.DEBUG) Log.i(TAG, "CAPTURE_FINISHED requestId=$requestId success=$success " +
