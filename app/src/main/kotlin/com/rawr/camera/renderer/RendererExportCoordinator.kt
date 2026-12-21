@@ -3,7 +3,6 @@ package com.rawr.camera.renderer
 import android.content.Context
 import androidx.core.net.toUri
 import android.os.Build
-import android.provider.MediaStore
 import com.rawr.camera.settings.model.SettingsCatalog
 import com.rawr.camera.settings.model.describeFilm
 import java.text.SimpleDateFormat
@@ -51,7 +50,7 @@ internal class RendererExportCoordinator(
     private fun sourceTaken(runRecipe: String): Long? = runCatching {
         JSONObject(runRecipe).optJSONObject("export")?.takeIf { it.has("sourceTakenMillis") }?.getLong("sourceTakenMillis")
     }.getOrNull()
-    fun export(id: String, original: Boolean = false, resume: Boolean = false) {
+    fun export(id: String, original: Boolean = false, resume: Boolean = false, saveLocationId: String? = null) {
         check(!mutableBusy.value)
         val admitted = repository.current(id)
         repository.cancelDraftWrite(id)
@@ -62,21 +61,27 @@ internal class RendererExportCoordinator(
             var ticker: Job? = null
             try { lane.withLock {
                 var job = admitted; check(job.width > 0) { "Open this capture before rendering" }
-                if (job.output.isNotEmpty() && (job.status == "Complete" || output.isPublished(job.output.toUri()))) {
-                    removeCompleted(job.copy(status = "Complete")); return@withLock
+                if (job.status == "Complete") {
+                    removeCompleted(job); return@withLock
                 }
                 if (resume && job.status == "Publishing" && job.output.isNotEmpty()) {
                     val uri = job.output.toUri()
-                    output.publish(uri, sourceTaken(job.runRecipe))
-                    job = job.copy(status = "Complete"); repository.save(job)
-                    runCatching { RendererService.completed(context, visible(), uri) }
-                    removeCompleted(job); return@withLock
+                    if (output.exists(uri)) {
+                        output.publish(uri, sourceTaken(job.runRecipe))
+                        job = job.copy(status = "Complete"); repository.save(job)
+                        runCatching { RendererService.completed(context, visible(), uri) }
+                        removeCompleted(job); return@withLock
+                    }
+                    // The target disappeared between render and publication: render it again.
+                    job = job.copy(status = "Rendering", output = "")
                 }
+                val destination = (if (resume) job.saveLocationId else saveLocationId.orEmpty())
+                    .ifBlank { SettingsCatalog.initialState().values.saveLocationId }
                 check(!cancelled) { "Cancelled" }
                 val requestedRecipe = if (resume) job.runRecipe.ifBlank { job.draft } else if (original) job.original else job.draft
                 val recipe = assets.prepareRecipe(job, requestedRecipe)
                 assets.validate(recipe)
-                job = job.copy(status = "Rendering", error = "", runRecipe = recipe); repository.save(job)
+                job = job.copy(status = "Rendering", error = "", runRecipe = recipe, saveLocationId = destination); repository.save(job)
                 // Still-style export identity: RAWR_{timestamp}_R{resolution}.jpg
                 // (R50/R25/R12 for downscaled exports, bare R at native
                 // resolution). Stamped into MediaStore and the JPEG EXIF alike.
@@ -104,8 +109,13 @@ internal class RendererExportCoordinator(
                 }.toString()
                 job = job.copy(runRecipe = exportRecipe); repository.save(job)
                 val (w, h) = RenderResolution.dimensions(job.width, job.height, job.megapixels)
-                val uri = if (job.output.isNotEmpty()) job.output.toUri() else output.createPending(displayName)
-                job = job.copy(output = uri.toString()); repository.save(job)
+                // A Rendering resume reuses its existing pending target; a
+                // missing target is recreated, never silently published.
+                val uri = if (resume && job.output.isNotEmpty()) {
+                    job.output.toUri().takeIf { output.exists(it) }
+                } else null
+                val target = uri ?: output.createPending(destination, displayName)
+                job = job.copy(output = target.toString()); repository.save(job)
                 // Start polling only after the preview lane is drained and its progress reset.
                 native.resetProgress()
                 ticker = launch { while (isActive) {
@@ -113,19 +123,35 @@ internal class RendererExportCoordinator(
                     mutableProgress.update { previous -> maxOf(previous, value) }
                     delay(250)
                 } }
-                output.write(uri) { fd -> native.render(job, job.runRecipe, w, h, fd) }
+                output.write(target) { fd -> native.render(job, job.runRecipe, w, h, fd) }
                 ticker?.cancel()
                 mutableProgress.value = 99
                 check(!cancelled) { "Cancelled" }
                 repository.save(job.copy(status = "Publishing"))
-                output.publish(uri, sourceTaken)
+                output.publish(target, sourceTaken)
                 mutableProgress.value = 100
                 job = job.copy(status = "Complete"); repository.save(job)
-                mutableCompletion.value = uri.toString()
-                runCatching { RendererService.completed(context, visible(), uri) }
+                mutableCompletion.value = target.toString()
+                runCatching { RendererService.completed(context, visible(), target) }
                 removeCompleted(job)
-            } } catch (error: Exception) {
-                repository.jobs.value.firstOrNull { it.id == id }?.let { runCatching { repository.save(it.copy(status = if (it.status == "Complete") "Complete" else "Failed", error = error.message ?: "Render failed")) } }
+            }
+            } catch (error: Exception) {
+                repository.jobs.value.firstOrNull { it.id == id }?.let { current ->
+                    if (current.status == "Complete") {
+                        runCatching { repository.save(current) }
+                    } else {
+                        val target = current.output.takeIf { it.isNotEmpty() }?.toUri()
+                        val deleted = target != null && (target.authority != android.provider.MediaStore.AUTHORITY || !output.isPublished(target)) &&
+                            runCatching { output.delete(target) }.isSuccess
+                        runCatching {
+                            repository.save(current.copy(
+                                status = "Failed",
+                                error = error.message ?: "Render failed",
+                                output = if (deleted) "" else current.output
+                            ))
+                        }
+                    }
+                }
             } finally { ticker?.cancel(); mutableBusy.value = false; RendererService.stop(context) }
         }
     }

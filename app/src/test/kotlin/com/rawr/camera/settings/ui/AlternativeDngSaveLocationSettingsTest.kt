@@ -74,7 +74,7 @@ class AlternativeDngSaveLocationSettingsTest {
         compose.onNodeWithText("alt").assertIsDisplayed()
         compose.onNodeWithTag("${altRowTag}_info").performClick()
         compose.onNodeWithText(
-            "Thumbnails and the DNG library only scan the main shared storage. DNGs saved to an alternative folder or volume stay on disk, but may not appear in the app's thumbnail panel or DNG library."
+            "Thumbnails still use Save Location. The DNG library also lists DNGs saved in this folder when the folder is accessible."
         ).assertIsDisplayed()
         compose.onNodeWithText("OK").performClick()
 
