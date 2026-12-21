@@ -612,6 +612,8 @@ data class SettingsValues(
     val falseColorPresetId: String,
     val peakingSensitivityId: String,
     val imageTone: ImageToneState,
+    /** Alternative DNG folder; null follows [saveLocationId]. */
+    val dngSaveLocationId: String? = null,
     val selfTimer: SelfTimer = SelfTimer.Off,
     val flashMode: FlashMode = FlashMode.Off,
     val locationTagging: Boolean = false,
@@ -918,8 +920,12 @@ sealed interface SettingsDestination {
     data class LensEditor(val lensName: String?) : SettingsDestination
 }
 
-enum class ChoiceSelectorKind {
+enum class SaveLocationTarget {
     SaveLocation,
+    DngSaveLocation
+}
+
+enum class ChoiceSelectorKind {
     FalseColorPreset,
     PeakingSensitivity,
     OutputColorSpace,
@@ -942,6 +948,7 @@ data class SettingsPresentationState(
 
 data class SettingsEffectiveState(
     val saveLocationId: String? = null,
+    val dngSaveLocationId: String? = null,
     val falseColorPresetId: String? = null,
     val peakingSensitivityId: String? = null,
     val outputColorSpaceId: String? = null,
@@ -986,9 +993,18 @@ data class SettingsUiState(
     val presentation: SettingsPresentationState = SettingsPresentationState()
 )
 
+/** DNG directory: explicit alternative folder, or the shared Save Location. */
+val SettingsValues.effectiveDngSaveLocationId: String
+    get() = dngSaveLocationId ?: saveLocationId
+
 fun SettingsCapabilities.resolveEffective(values: SettingsValues): SettingsEffectiveState = SettingsEffectiveState(
     saveLocationId =
         values.saveLocationId.takeIf { id ->
+            id.startsWith("storage.tree:") ||
+                saveLocationChoices.any { it.id == id }
+        },
+    dngSaveLocationId =
+        values.dngSaveLocationId?.takeIf { id ->
             id.startsWith("storage.tree:") ||
                 saveLocationChoices.any { it.id == id }
         },

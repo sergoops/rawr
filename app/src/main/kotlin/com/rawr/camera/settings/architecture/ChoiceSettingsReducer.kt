@@ -17,10 +17,6 @@ private fun setChoice(state: SettingsUiState, action: SetChoice): SettingsUiStat
     val v = state.values
     val next =
         when (action.kind) {
-            ChoiceSelectorKind.SaveLocation -> {
-                v.copy(saveLocationId = action.candidateId)
-            }
-
             ChoiceSelectorKind.FalseColorPreset -> {
                 v.copy(falseColorPresetId = action.candidateId)
             }
@@ -82,7 +78,6 @@ private fun setChoice(state: SettingsUiState, action: SetChoice): SettingsUiStat
 }
 
 private fun SettingsCapabilities.contains(kind: ChoiceSelectorKind, id: String): Boolean = when (kind) {
-    ChoiceSelectorKind.SaveLocation -> saveLocationChoices.any { it.id == id }
     ChoiceSelectorKind.FalseColorPreset -> falseColorPresets.any { it.id == id }
     ChoiceSelectorKind.PeakingSensitivity -> peakingSensitivityChoices.any { it.id == id }
     ChoiceSelectorKind.OutputColorSpace -> outputColorSpaces.any { it.id == id }
@@ -96,10 +91,6 @@ private fun SettingsCapabilities.contains(kind: ChoiceSelectorKind, id: String):
 }
 
 private fun selectorParent(kind: ChoiceSelectorKind): SettingsDestination = when (kind) {
-    ChoiceSelectorKind.SaveLocation -> {
-        SettingsDestination.Section(SettingsSection.Storage)
-    }
-
     ChoiceSelectorKind.FalseColorPreset, ChoiceSelectorKind.PeakingSensitivity -> {
         SettingsDestination.Section(
             SettingsSection.Monitoring

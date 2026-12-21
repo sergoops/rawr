@@ -36,6 +36,10 @@ data class SetChoice(val kind: ChoiceSelectorKind, val candidateId: String) : Se
 
 data class SetSaveLocationTree(val treeUri: String) : SettingsApplicationAction
 
+data class SetDngSaveLocationTree(val treeUri: String) : SettingsApplicationAction
+
+data class ResetSaveLocation(val target: SaveLocationTarget) : SettingsApplicationAction
+
 data class RestorePersistentSettings(val values: SettingsValues) : SettingsApplicationAction
 
 data class ApplySettingsCapabilities(val capabilities: SettingsCapabilities) : SettingsApplicationAction

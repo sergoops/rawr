@@ -12,6 +12,7 @@ import com.rawr.camera.model.CaptureOutputFormat
 import com.rawr.camera.settings.model.MultiframeMergeAlgorithm
 import com.rawr.camera.settings.model.SettingsValues
 import com.rawr.camera.settings.model.StillPath
+import com.rawr.camera.settings.model.effectiveDngSaveLocationId
 import com.rawr.camera.settings.model.describeFilm
 import com.rawr.camera.settings.model.resolve
 import com.rawr.camera.settings.model.toModesArray
@@ -211,7 +212,8 @@ class StillCaptureCoordinator(
                 dngEnabled = current.dngEnabled,
                 saveBaseDng = current.saveBaseDng,
                 filmFallback = current.filmSimEnabled,
-                recipe = CaptureRecipe.encode(current, application.filesDir)
+                recipe = CaptureRecipe.encode(current, application.filesDir),
+                dngSaveLocationId = current.effectiveDngSaveLocationId
             ) ?: run {
                 if (multiframe) preview.cancelPreparedMultiframeCapture()
                 com.rawr.camera.storage.releaseCaptureAssets(application.filesDir, current.selectedUserLutProfileId.orEmpty())

@@ -386,6 +386,31 @@ internal fun SettingsSwitchRow(
     )
 }
 
+@Composable
+internal fun SettingsCheckboxRow(
+    title: String,
+    checked: Boolean,
+    supportingText: String? = null,
+    enabled: Boolean = true,
+    testTag: String? = null,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    SettingsRow(
+        title = title,
+        supportingText = supportingText,
+        enabled = enabled,
+        testTag = testTag,
+        onClick = { onCheckedChange(!checked) },
+        trailing = {
+            Checkbox(
+                checked = checked,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange
+            )
+        }
+    )
+}
+
 /** Typing a value whose text is not the slider position: [toText] shows the current one, [parse] gives the position or null. */
 internal class SliderTextEntry(
     val prefix: String,

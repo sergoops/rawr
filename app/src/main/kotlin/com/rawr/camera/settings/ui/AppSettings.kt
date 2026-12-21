@@ -50,31 +50,59 @@ internal fun AboutSettings() {
     }
 }
 
+internal fun saveLocationLabel(id: String, choices: List<ChoiceCandidate>): String =
+    if (id.startsWith("storage.tree:")) {
+        val uri = id.removePrefix("storage.tree:").toUri()
+        android.net.Uri
+            .decode(uri.lastPathSegment ?: "Selected folder")
+            .substringAfterLast(':')
+            .ifBlank { "Selected folder" }
+    } else {
+        choices.firstOrNull { it.id == id }?.label ?: "Unavailable"
+    }
+
 @Composable
-internal fun StorageSettings(state: SettingsUiState, onPickSaveDirectory: () -> Unit) {
-    val id = state.values.saveLocationId
-    val saveLocation =
-        if (id.startsWith("storage.tree:")) {
-            val uri = id.removePrefix("storage.tree:").toUri()
-            android.net.Uri
-                .decode(uri.lastPathSegment ?: "Selected folder")
-                .substringAfterLast(':')
-                .ifBlank { "Selected folder" }
-        } else {
-            state.capabilities.saveLocationChoices
-                .firstOrNull { it.id == id }
-                ?.label ?: "Unavailable"
-        }
+internal fun StorageSettings(
+    state: SettingsUiState,
+    dispatch: SettingsDispatch,
+    onPickSaveDirectory: (SaveLocationTarget) -> Unit = {}
+) {
+    val choices = state.capabilities.saveLocationChoices
+    val saveLocation = saveLocationLabel(state.values.saveLocationId, choices)
+    val dngLocation = state.values.dngSaveLocationId?.let { saveLocationLabel(it, choices) }
     SettingsPageContainer(testTag = SettingsTestTags.sectionRoot("Storage")) {
         SettingsGroup(
-            description = "Photos and videos use this location. Choose any folder exposed by Android's system directory picker. Rawr keeps access after reboot."
+            description = "Photos and videos use Save Location. DNG files can use the same folder or a separate one."
         ) {
             SettingsRow(
                 "Save Location",
                 saveLocation,
                 testTag = SettingsTestTags.row("Storage", "save_location"),
-                onClick = onPickSaveDirectory
+                onClick = { onPickSaveDirectory(SaveLocationTarget.SaveLocation) }
             )
+            SettingDivider()
+            SettingsCheckboxRow(
+                title = "Save DNG to a different folder",
+                checked = dngLocation != null,
+                testTag = SettingsTestTags.row("Storage", "save_location_dng_override"),
+                onCheckedChange = { enabled ->
+                    if (enabled) {
+                        onPickSaveDirectory(SaveLocationTarget.DngSaveLocation)
+                    } else {
+                        dispatch.invoke(ResetSaveLocation(SaveLocationTarget.DngSaveLocation))
+                    }
+                }
+            )
+            if (dngLocation != null) {
+                SettingDivider()
+                SettingsRow(
+                    title = "Alternative DNG Save Location",
+                    value = dngLocation,
+                    supportingText = "Thumbnails and the DNG library only scan the main shared storage. DNGs saved to an alternative folder or volume stay on disk, but may not appear in the app's thumbnail panel or DNG library.",
+                    testTag = SettingsTestTags.row("Storage", "save_location_dng"),
+                    onClick = { onPickSaveDirectory(SaveLocationTarget.DngSaveLocation) }
+                )
+            }
         }
     }
 }

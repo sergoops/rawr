@@ -10,6 +10,22 @@ internal fun reduceAppSettings(
         state.withValues(state.values.copy(saveLocationId = "storage.tree:${action.treeUri}"))
     }
 
+    is SetDngSaveLocationTree -> {
+        state.withValues(state.values.copy(dngSaveLocationId = "storage.tree:${action.treeUri}"))
+    }
+
+    is ResetSaveLocation -> {
+        state.withValues(
+            when (action.target) {
+                SaveLocationTarget.SaveLocation -> {
+                    state.values.copy(saveLocationId = SettingsCatalog.DEFAULT_SAVE_LOCATION_ID)
+                }
+
+                SaveLocationTarget.DngSaveLocation -> state.values.copy(dngSaveLocationId = null)
+            }
+        )
+    }
+
     is SetPipelineDiagnosticsEnabled -> {
         state.withValues(state.values.copy(pipelineDiagnosticsEnabled = action.enabled))
     }
