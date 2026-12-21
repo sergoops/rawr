@@ -549,7 +549,7 @@ class SettingsBackupStore(
         /** Added to the name of a Long setting, which is written as a string. */
         const val LONG_SUFFIX = ".long"
         /** Only meaningful on this phone (folder grant, lens, installed driver); never exported. */
-        val DEVICE_LOCAL_KEYS = setOf("save_location_id", "last_lens_id", "rextone_references_v1")
+        val DEVICE_LOCAL_KEYS = setOf("save_location_id", "dng_save_location_id", "last_lens_id", "rextone_references_v1")
         /** Debug switches stay on the phone they were set on, like the folder grant and the installed driver. */
         fun isDeviceLocal(key: String) = key in DEVICE_LOCAL_KEYS || key.startsWith("debug_")
         const val LUT_DIR = "luts/"

@@ -12,11 +12,11 @@ internal fun SettingsSectionContent(
     dispatch: SettingsDispatch,
     onImportLut: (String?) -> Unit = {},
     onImportGpuDriver: () -> Unit = {},
-    onPickSaveDirectory: () -> Unit = {},
     onExportDiagnosticsBundle: () -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
-    onRequestSaveNotificationPermission: () -> Unit = {}
+    onRequestSaveNotificationPermission: () -> Unit = {},
+    onPickSaveDirectory: (SaveLocationTarget) -> Unit = {}
 ) {
     when (section) {
         SettingsSection.Capture -> {
@@ -100,7 +100,7 @@ internal fun SettingsSectionContent(
         }
 
         SettingsSection.Storage -> {
-            StorageSettings(state, onPickSaveDirectory)
+            StorageSettings(state, dispatch, onPickSaveDirectory)
         }
 
         SettingsSection.VideoEncoder -> {

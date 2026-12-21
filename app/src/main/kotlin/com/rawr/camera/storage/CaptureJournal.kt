@@ -15,7 +15,7 @@ internal class CaptureJournal(private val directory: File, private val syncDirec
     data class Entry(
         val name: String, val targets: List<Target>, val multiframe: Boolean = false,
         val capturedAt: Long = 0, val recipe: String = "", val fallback: Boolean = false,
-        val lastError: String = ""
+        val lastError: String = "", val saveLocationId: String = "", val dngSaveLocationId: String = ""
     ) {
         val complete get() = targets.all { it.published || it.skipped }
         /** Resolve durable decisions before any provider FD is reopened. */
@@ -41,11 +41,13 @@ internal class CaptureJournal(private val directory: File, private val syncDirec
         require(entry.name.isNotBlank() && '/' !in entry.name && ".." !in entry.name)
         directory.mkdirs()
         val properties = Properties().apply {
-            setProperty("version", "2")
+            setProperty("version", "3")
             setProperty("multiframe", entry.multiframe.toString())
             setProperty("capturedAt", entry.capturedAt.toString())
             setProperty("recipe", entry.recipe)
             setProperty("fallback", entry.fallback.toString())
+            setProperty("saveLocationId", entry.saveLocationId)
+            setProperty("dngSaveLocationId", entry.dngSaveLocationId)
             setProperty("lastError", entry.lastError)
             setProperty("name", entry.name)
             setProperty("count", entry.targets.size.toString())
@@ -73,7 +75,7 @@ internal class CaptureJournal(private val directory: File, private val syncDirec
     fun read(name: String): Entry? = runCatching {
         require('/' !in name && ".." !in name)
         val p = Properties().apply { File(directory, "$name.properties").inputStream().use { load(it) } }
-        check(p.getProperty("version") in setOf("1", "2"))
+        check(p.getProperty("version") in setOf("1", "2", "3"))
         check(p.getProperty("name") == name)
         val count = p.getProperty("count").toInt().also { check(it in 1..3) }
         val names = List(count) { checkNotNull(p.getProperty("$it.name")) }
@@ -89,7 +91,8 @@ internal class CaptureJournal(private val directory: File, private val syncDirec
             Target(checkNotNull(p.getProperty("$i.uri")), names[i], p.getProperty("$i.published") == "true",
                 role, p.getProperty("$i.conditional") == "true", p.getProperty("$i.skipped") == "true")
         }, multiframe, p.getProperty("capturedAt")?.toLongOrNull() ?: 0,
-            p.getProperty("recipe").orEmpty(), p.getProperty("fallback") == "true", p.getProperty("lastError").orEmpty())
+            p.getProperty("recipe").orEmpty(), p.getProperty("fallback") == "true", p.getProperty("lastError").orEmpty(),
+            p.getProperty("saveLocationId").orEmpty(), p.getProperty("dngSaveLocationId").orEmpty())
     }.getOrNull() // Preserve unsupported/corrupt journals for inspection.
 
     fun hasFallback(entry: Entry) = entry.fallback || File(directory, entry.name + ".job.fallback").isFile

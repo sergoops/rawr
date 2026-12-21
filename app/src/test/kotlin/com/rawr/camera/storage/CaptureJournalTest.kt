@@ -20,6 +20,17 @@ class CaptureJournalTest {
         assertFalse(entry.complete)
     }
 
+    @Test fun saveLocationsSurviveRestart() = withJournal { dir, journal ->
+        val entry = CaptureJournal.Entry(
+            "capture-id",
+            listOf(CaptureJournal.Target("content://media/raw", "capture.dng", role = "single")),
+            saveLocationId = "storage.tree:content://tree/shared",
+            dngSaveLocationId = "storage.pictures_raw"
+        )
+        journal.write(entry)
+        assertEquals(entry, CaptureJournal(dir).readAll().single())
+    }
+
     @Test fun fallbackDecisionAndSkippedJpegSurviveRestart() = withJournal { dir, journal ->
         val entry = CaptureJournal.Entry("capture-id", listOf(
             CaptureJournal.Target("content://media/raw", "capture_MF8.dng", role = "merged"),

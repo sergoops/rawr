@@ -27,7 +27,7 @@ fun SettingsRoute(
     onExitSettings: () -> Unit,
     onImportLut: (String?) -> Unit = {},
     onImportGpuDriver: () -> Unit = {},
-    onPickSaveDirectory: () -> Unit = {},
+    onPickSaveDirectory: (SaveLocationTarget) -> Unit = {},
     onExportDiagnosticsBundle: () -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
@@ -63,7 +63,7 @@ fun SettingsScreen(
     onExitSettings: () -> Unit = {},
     onImportLut: (String?) -> Unit = {},
     onImportGpuDriver: () -> Unit = {},
-    onPickSaveDirectory: () -> Unit = {},
+    onPickSaveDirectory: (SaveLocationTarget) -> Unit = {},
     onExportDiagnosticsBundle: () -> Unit = {},
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
@@ -141,11 +141,11 @@ fun SettingsScreen(
                         dispatch,
                         onImportLut,
                         onImportGpuDriver,
-                        onPickSaveDirectory,
                         onExportDiagnosticsBundle,
                         onExportBackup,
                         onImportBackup,
-                        onRequestSaveNotificationPermission
+                        onRequestSaveNotificationPermission,
+                        onPickSaveDirectory
                     )
                 }
 

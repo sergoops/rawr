@@ -232,15 +232,22 @@ class CaptureViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshLatestGalleryImage() {
+        val saveLocationId = latestSettings.saveLocationId
         val generation = galleryRefreshGeneration.incrementAndGet()
         viewModelScope.launch {
-            val latest = withContext(Dispatchers.IO) { galleryMediaStore.findLatestRawrImage() }
+            val latest = withContext(Dispatchers.IO) { galleryMediaStore.findLatestRawrImage(saveLocationId) }
             if (galleryRefreshGeneration.get() == generation) mutableLatestGalleryImage.value = latest
         }
     }
 
-    private fun onJpegPublished(uri: Uri) {
-        galleryMediaStore.rememberPublishedJpeg(uri)
+    private fun onJpegPublished(uri: Uri, saveLocationId: String?) {
+        if (saveLocationId == null) {
+            // Legacy persisted entry without a destination: refresh from main Save Location.
+            refreshLatestGalleryImage()
+            return
+        }
+        galleryMediaStore.rememberPublishedJpeg(uri, saveLocationId)
+        if (saveLocationId != latestSettings.saveLocationId) return
         galleryRefreshGeneration.incrementAndGet()
         mutableLatestGalleryImage.value = uri
     }

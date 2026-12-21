@@ -12,6 +12,7 @@ import com.rawr.camera.model.CaptureOutputFormat
 import com.rawr.camera.settings.model.MultiframeMergeAlgorithm
 import com.rawr.camera.settings.model.SettingsValues
 import com.rawr.camera.settings.model.StillPath
+import com.rawr.camera.settings.model.effectiveDngSaveLocationId
 import com.rawr.camera.settings.model.describeFilm
 import com.rawr.camera.settings.model.resolve
 import com.rawr.camera.settings.model.toModesArray
@@ -28,7 +29,7 @@ class StillCaptureCoordinator(
     private val application: Application,
     private val preview: RawPreviewCoordinator,
     private val settings: () -> SettingsValues,
-    private val onJpegPublished: (Uri) -> Unit = {},
+    private val onJpegPublished: (Uri, String?) -> Unit = { _, _ -> },
     private val onDngPublished: () -> Unit = {},
     private val gpsSnapshot: () -> com.rawr.camera.location.CaptureGps?,
     private val levelSnapshot: () -> CaptureLevel? = { null }
@@ -47,7 +48,9 @@ class StillCaptureCoordinator(
         var jpegSuccessful: Boolean = !jpegRequested,
         val completedDngNames: MutableSet<String> = mutableSetOf(),
         var jpegDone: Boolean = !jpegRequested,
-        val requestedAtNs: Long? = null
+        val requestedAtNs: Long? = null,
+        val saveLocationId: String? = null,
+        val dngInSaveLocation: Boolean = true
     )
 
     private val outputs = StillOutputStore(application)
@@ -211,7 +214,8 @@ class StillCaptureCoordinator(
                 dngEnabled = current.dngEnabled,
                 saveBaseDng = current.saveBaseDng,
                 filmFallback = current.filmSimEnabled,
-                recipe = CaptureRecipe.encode(current, application.filesDir)
+                recipe = CaptureRecipe.encode(current, application.filesDir),
+                dngSaveLocationId = current.effectiveDngSaveLocationId
             ) ?: run {
                 if (multiframe) preview.cancelPreparedMultiframeCapture()
                 com.rawr.camera.storage.releaseCaptureAssets(application.filesDir, current.selectedUserLutProfileId.orEmpty())
@@ -373,7 +377,9 @@ class StillCaptureCoordinator(
                     jpegRequested = output.jpeg != null,
                     remainingDngs = output.requestedDngCount,
                     jpegDone = jpegFd < 0,
-                    requestedAtNs = input.requestedAtNs
+                    requestedAtNs = input.requestedAtNs,
+                    saveLocationId = output.saveLocationId.ifBlank { null },
+                    dngInSaveLocation = output.dngSaveLocationId == output.saveLocationId
                 )
             Log.i(TAG, "CAPTURE_ACCEPTED requestId=$requestId requestedNs=${input.requestedAtNs} jpeg=${output.jpeg != null}")
             if (zslPersistRequested) {
@@ -425,7 +431,19 @@ class StillCaptureCoordinator(
             pressHandled(id != 0L)
             if (id == 0L) { outputs.releaseRecovery(output); releaseCapture(); return }
             outputs.register(id, output)
-            requestStates[id] = RequestState(output.jpeg != null, remainingDngs = output.requestedDngCount, fallback = output.fallback)
+            val current = settings()
+            val saveLocationId = output.saveLocationId.ifBlank { current.saveLocationId }
+            val dngInSaveLocation =
+                if (output.saveLocationId.isNotBlank()) output.dngSaveLocationId == output.saveLocationId
+                else if (output.dngSaveLocationId.isNotBlank()) output.dngSaveLocationId == saveLocationId
+                else current.effectiveDngSaveLocationId == current.saveLocationId
+            requestStates[id] = RequestState(
+                output.jpeg != null,
+                remainingDngs = output.requestedDngCount,
+                fallback = output.fallback,
+                saveLocationId = output.saveLocationId.ifBlank { null },
+                dngInSaveLocation = dngInSaveLocation
+            )
             recoveredEvents += CompletionEvent(id, CompletionEvent.Artifact.Queued, true, output.jpeg != null)
             Log.i(TAG, "Resuming persisted capture: ${output.jobName} requestId=$id")
         }
@@ -453,7 +471,7 @@ class StillCaptureCoordinator(
             if (BuildConfig.DEBUG) Log.i(TAG, "CAPTURE_DNG_PUBLISHED requestId=$requestId name=$displayName success=${publication.success} " +
                 "publishMs=${(android.os.SystemClock.elapsedRealtimeNanos() - publishStartedNs) / 1e6} " +
                 "clickElapsedMs=${state.requestedAtNs?.let { (android.os.SystemClock.elapsedRealtimeNanos() - it) / 1e6 }}")
-            if (publication.success) onDngPublished()
+            if (publication.success && state.dngInSaveLocation) onDngPublished()
             state.let { state ->
                 state.allDngsSuccessful = state.allDngsSuccessful && publication.success
                 if (state.remainingDngs > 0) state.remainingDngs -= 1
@@ -510,7 +528,7 @@ class StillCaptureCoordinator(
                     Log.i(TAG, "CAPTURE_JPEG_PUBLISHED requestId=$requestId success=${publication.success} " +
                         "requestedNs=$requested publishedNs=$publishedAtNs elapsedMs=${(publishedAtNs - requested) / 1_000_000.0}")
                 }
-                publication.uri?.let(onJpegPublished)
+                publication.uri?.let { onJpegPublished(it, state.saveLocationId) }
                 state.jpegDone = true
                 state.jpegSuccessful = !state.jpegRequested || publication.success
                 events += CompletionEvent(requestId, CompletionEvent.Artifact.Jpeg, publication.success)

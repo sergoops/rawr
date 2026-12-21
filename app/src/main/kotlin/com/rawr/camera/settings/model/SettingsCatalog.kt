@@ -12,6 +12,7 @@ import com.rawr.camera.model.ImageToneState
  */
 
 object SettingsCatalog {
+    const val DEFAULT_SAVE_LOCATION_ID = "storage.dcim_camera"
     const val DEFAULT_OUTPUT_COLOR_SPACE_ID = "output.srgb"
     const val OUTPUT_DISPLAY_P3_ID = "output.displayp3"
     const val DEFAULT_TRANSFER_FUNCTION_ID = "transfer.srgb"
@@ -19,7 +20,7 @@ object SettingsCatalog {
     fun capabilities(fullySupported: Boolean = true) = SettingsCapabilities(
         saveLocationChoices =
             listOf(
-                ChoiceCandidate("storage.dcim_camera", "Internal storage / DCIM/Camera", "Default storage target"),
+                ChoiceCandidate(DEFAULT_SAVE_LOCATION_ID, "Internal storage / DCIM/Camera", "Default storage target"),
                 ChoiceCandidate("storage.pictures_raw", "Pictures / RAW Camera", "Default storage target")
             ),
         falseColorPresets =
