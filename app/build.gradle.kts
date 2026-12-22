@@ -17,7 +17,7 @@ val debugVersionName = debugCommit.map { "debug-$it" }
 // own build index to that version, so 0.5.2-oops.1, 0.5.2-oops.2, and so on, and a new official
 // release restarts the index at 1. Bump these two values when publishing the fork.
 val oopsBaseVersion = "0.5.2"
-val oopsBuildIndex = 1
+val oopsBuildIndex = 5
 val oopsVersionName = "$oopsBaseVersion-oops.$oopsBuildIndex"
 // The versionCode carries the same information, so it stays monotonic on its own:
 // major * 10^6 + minor * 10^4 + patch * 10^2 + index (0.5.2-oops.1 is 50201).
