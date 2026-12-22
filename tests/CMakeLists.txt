@@ -229,8 +229,10 @@ rawr_test(dng_capture_test native/dng_capture_test.cpp
   "${APP}/encoding/dng/DngNoiseMeasure.cpp"
   "${APP}/encoding/dng/DngPixelPayload.cpp"
   "${APP}/encoding/dng/DngProvenance.cpp"
+  "${APP}/encoding/dng/DngCaptureWriter.cpp"
   "${APP}/color/DcpProfile.cpp"
   "${APP}/color/ColorMath.cpp")
+target_include_directories(dng_capture_test BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/native/capture_stubs")
 target_link_libraries(dng_capture_test PRIVATE rawr_tinydng)
 rawr_test(dng_noise_measure_test
   "${RAWR_ROOT}/tests/native/dng_noise_measure_test.cpp"

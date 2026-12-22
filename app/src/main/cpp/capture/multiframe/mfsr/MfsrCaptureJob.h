@@ -3,6 +3,7 @@
 #include <rawr/raw_gpu_pipeline/AndroidBurstCoordinator.h>
 #include <vulkan/vulkan.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -10,6 +11,8 @@
 #include "capture/multiframe/MultiframeWorkItem.h"
 #include "capture/multiframe/SharedCompletionMailbox.h"
 #include "develop/render/StillImageRenderer.h"
+#include "encoding/dng/DngCaptureWriter.h"
+#include "encoding/jpeg/JpegCaptureWriter.h"
 #include "vulkan/VulkanContext.h"
 
 struct AAssetManager;
@@ -47,9 +50,25 @@ class MfsrCaptureJob {
 
    private:
     struct Published {
-        bool base = false, merged = false, jpeg = false;
+        enum class Role { Base, Merged, Jpeg };
+
+        std::atomic<bool> baseClaimed{false};
+        std::atomic<bool> mergedClaimed{false};
+        std::atomic<bool> jpegClaimed{false};
+        bool wantBase = false, wantMerged = false, wantJpeg = false;
+        std::string baseName, mergedName, jpegName;
+        std::uint64_t requestId = 0;
+        StringMailbox* dngBox = nullptr;
+        StringMailbox* jpegBox = nullptr;
+
+        bool claim(Role role) noexcept;
+        void emitDng(Role role, const rawrcam::encoding::dng::DngWriteCompletion& done);
+        void failDng(Role role, const std::string& error);
+        void emitJpeg(const rawrcam::encoding::jpeg::JpegWriteCompletion& done);
+        void failJpeg(const std::string& error);
+        bool jpegDone() const noexcept { return jpegClaimed.load(std::memory_order_acquire); }
     };
-    void runStages(Published& published);
+    void runStages(std::shared_ptr<Published> published);
     Context context_;
     std::unique_ptr<MultiframeWorkItem> work_;
 };

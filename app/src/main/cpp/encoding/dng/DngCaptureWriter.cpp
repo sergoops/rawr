@@ -118,7 +118,8 @@ bool DngCaptureWriter::busy() const noexcept {
     return busy_;
 }
 
-bool DngCaptureWriter::start(std::shared_ptr<const rawrcam::imaging::RawSnapshot> frame, DngCaptureContext context) {
+bool DngCaptureWriter::start(std::shared_ptr<const rawrcam::imaging::RawSnapshot> frame, DngCaptureContext context,
+                             CompletionCallback onComplete) {
     // A rejected request closes its destination as context goes out of scope.
     if (!frame || !context.outputFd.valid()) return false;
     {
@@ -127,7 +128,8 @@ bool DngCaptureWriter::start(std::shared_ptr<const rawrcam::imaging::RawSnapshot
         busy_ = true;
     }
     try {
-        worker_ = std::thread([this, frame = std::move(frame), context = std::move(context)]() mutable {
+        worker_ = std::thread([this, frame = std::move(frame), context = std::move(context),
+                               onComplete = std::move(onComplete)]() mutable {
             // Background priority: file encoding must never preempt camera or
             // preview threads, especially on throttled silicon.
             ::setpriority(PRIO_PROCESS, 0, 10);
@@ -223,6 +225,15 @@ bool DngCaptureWriter::start(std::shared_ptr<const rawrcam::imaging::RawSnapshot
                 static_cast<unsigned long long>(frame->requestId), done.displayName.c_str(), done.writeMs, pwriteMs,
                 std::max(0.0, done.writeMs - pwriteMs), done.fsyncMs,
                 static_cast<unsigned long long>(done.fileBytes), done.success ? 1 : 0);
+            // Publish only after the payload is finalized, the descriptor is
+            // closed and done is immutable. A throwing callback must not kill
+            // the writer thread or suppress pollCompletion/waitCompletion.
+            if (onComplete) {
+                try {
+                    onComplete(done);
+                } catch (...) {
+                }
+            }
             std::lock_guard<std::mutex> lock(mutex_);
             completion_ = std::move(done);
             busy_ = false;
@@ -234,6 +245,13 @@ bool DngCaptureWriter::start(std::shared_ptr<const rawrcam::imaging::RawSnapshot
         return false;
     }
     return true;
+}
+
+void DngCaptureWriter::waitCompletion() noexcept {
+    try {
+        joinWorker();
+    } catch (...) {
+    }
 }
 
 std::optional<DngWriteCompletion> DngCaptureWriter::pollCompletion() {
