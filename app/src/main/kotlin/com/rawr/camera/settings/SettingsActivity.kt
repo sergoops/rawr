@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -23,11 +25,13 @@ import com.rawr.camera.i18n.tr
 import com.rawr.camera.settings.architecture.ImportLutStage
 import com.rawr.camera.settings.architecture.OpenLensEditor
 import com.rawr.camera.settings.architecture.OpenSection
-import com.rawr.camera.settings.architecture.SetChoice
+import com.rawr.camera.settings.architecture.ResetSaveLocation
 import com.rawr.camera.settings.architecture.SetCustomGpuDriverInstalled
+import com.rawr.camera.settings.architecture.SetDngSaveLocationTree
 import com.rawr.camera.settings.architecture.SetSaveLocationTree
-import com.rawr.camera.settings.model.ChoiceSelectorKind
+import com.rawr.camera.settings.model.SaveLocationTarget
 import com.rawr.camera.settings.model.SettingsSection
+import com.rawr.camera.settings.model.effectiveDngSaveLocationId
 import com.rawr.camera.settings.preferences.BackupSection
 import com.rawr.camera.settings.preferences.GpuDriverFileStore
 import com.rawr.camera.settings.preferences.LutProfileFileStore
@@ -42,9 +46,22 @@ import com.rawr.camera.ui.CaptureTheme
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
+private const val PENDING_SAVE_LOCATION_TARGET_KEY = "pending_save_location_target"
+
+internal fun initialFolderPickerUri(locationId: String): Uri {
+    if (locationId.startsWith("storage.tree:")) return locationId.removePrefix("storage.tree:").toUri()
+    val documentId = when (locationId) {
+        "storage.dcim_camera" -> "primary:${Environment.DIRECTORY_DCIM}"
+        "storage.pictures_raw" -> "primary:${Environment.DIRECTORY_PICTURES}"
+        else -> "primary:${Environment.DIRECTORY_PICTURES}"
+    }
+    return DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", documentId)
+}
+
 class SettingsActivity : ComponentActivity() {
     private val viewModel: SettingsViewModel by viewModels()
     private var pendingLutTargetProfileId: String? = null
+    private var pendingSaveLocationTarget: SaveLocationTarget? = null
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (!granted) {
@@ -58,10 +75,22 @@ class SettingsActivity : ComponentActivity() {
         }
     private val saveDirectoryPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri != null) {
+            val target = pendingSaveLocationTarget
+            pendingSaveLocationTarget = null
+            if (uri != null && target != null) {
                 val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
-                    .onSuccess { viewModel.controller.dispatch(SetSaveLocationTree(uri.toString())) }
+                    .onSuccess {
+                        when (target) {
+                            SaveLocationTarget.SaveLocation -> {
+                                viewModel.controller.dispatch(SetSaveLocationTree(uri.toString()))
+                            }
+
+                            SaveLocationTarget.DngSaveLocation -> {
+                                viewModel.controller.dispatch(SetDngSaveLocationTree(uri.toString()))
+                            }
+                        }
+                    }
                     .onFailure {
                         Toast
                             .makeText(
@@ -101,6 +130,8 @@ class SettingsActivity : ComponentActivity() {
     private var backupDialog by mutableStateOf<BackupDialogRequest?>(null)
     /** Title and details of a finished restore that has more to say than a toast can show. */
     private var restoreNotice by mutableStateOf<Pair<String, String>?>(null)
+    /** Full text of a revoked-folder reset; longer than a toast can reliably show. */
+    private var saveLocationNotice by mutableStateOf<String?>(null)
 
     private val backupExportSelection = BackupExportSelection()
     private val backupExportFolderPicker =
@@ -125,6 +156,9 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         com.rawr.camera.i18n.I18n.init(this)
         backupExportSelection.restore(savedInstanceState)
+        pendingSaveLocationTarget = savedInstanceState
+            ?.getString(PENDING_SAVE_LOCATION_TARGET_KEY)
+            ?.let { name -> runCatching { SaveLocationTarget.valueOf(name) }.getOrNull() }
         enableEdgeToEdge()
         if (savedInstanceState == null) {
             runCatching { SettingsSection.valueOf(intent.getStringExtra(EXTRA_SECTION) ?: "") }
@@ -164,12 +198,25 @@ class SettingsActivity : ComponentActivity() {
                         }
                     )
                 }
+                saveLocationNotice?.let { message ->
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { saveLocationNotice = null },
+                        title = { androidx.compose.material3.Text("Save Location") },
+                        text = { androidx.compose.material3.Text(message) },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(onClick = { saveLocationNotice = null }) {
+                                androidx.compose.material3.Text(tr("OK"))
+                            }
+                        }
+                    )
+                }
             }
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         backupExportSelection.save(outState)
+        pendingSaveLocationTarget?.let { outState.putString(PENDING_SAVE_LOCATION_TARGET_KEY, it.name) }
         super.onSaveInstanceState(outState)
     }
 
@@ -193,25 +240,29 @@ class SettingsActivity : ComponentActivity() {
      * MediaStore default so captures keep working; the user can re-pick.
      */
     private fun validateSaveLocationGrant() {
-        val id = viewModel.controller.state.value.values.saveLocationId
-        if (!id.startsWith("storage.tree:")) return
-        val treeUri =
-            runCatching {
-                id.removePrefix("storage.tree:").toUri()
-            }.getOrNull() ?: return
-        val granted =
-            contentResolver.persistedUriPermissions.any {
-                it.uri == treeUri && it.isWritePermission
+        val values = viewModel.controller.state.value.values
+        val resets =
+            validateSaveLocationGrants(values) { id ->
+                val treeUri = runCatching { id.removePrefix("storage.tree:").toUri() }.getOrNull()
+                treeUri != null &&
+                    contentResolver.persistedUriPermissions.any { it.uri == treeUri && it.isWritePermission }
             }
-        if (!granted) {
-            viewModel.controller.dispatch(SetChoice(ChoiceSelectorKind.SaveLocation, "storage.dcim_camera"))
-            Toast
-                .makeText(
-                    this,
-                    "Save folder access was revoked, reset to DCIM/Camera. Tap Save Location to choose again.",
-                    Toast.LENGTH_LONG
-                ).show()
+        if (resets.sharedSaveLocationReset) {
+            viewModel.controller.dispatch(ResetSaveLocation(SaveLocationTarget.SaveLocation))
         }
+        if (resets.dngSaveLocationReset) {
+            viewModel.controller.dispatch(ResetSaveLocation(SaveLocationTarget.DngSaveLocation))
+        }
+        val message = when {
+            resets.sharedSaveLocationReset && resets.dngSaveLocationReset ->
+                "Folder access was revoked: Save Location reset to DCIM/Camera and the DNG folder override was cleared."
+            resets.sharedSaveLocationReset ->
+                "Save folder access was revoked, reset to DCIM/Camera. Tap Save Location to choose again."
+            resets.dngSaveLocationReset ->
+                "Alternative DNG Save Location access was revoked, reset to use Save Location. Tap Save DNG to a different folder to choose again."
+            else -> null
+        }
+        message?.let { saveLocationNotice = it }
     }
 
     private fun requestSaveNotificationPermission() {
@@ -387,8 +438,15 @@ class SettingsActivity : ComponentActivity() {
         }, "rawr-backup-read").start()
     }
 
-    private fun pickSaveDirectory() {
-        saveDirectoryPicker.launch(null)
+    private fun pickSaveDirectory(target: SaveLocationTarget) {
+        val values = viewModel.controller.state.value.values
+        val locationId = if (target == SaveLocationTarget.DngSaveLocation) {
+            values.effectiveDngSaveLocationId
+        } else {
+            values.saveLocationId
+        }
+        pendingSaveLocationTarget = target
+        saveDirectoryPicker.launch(initialFolderPickerUri(locationId))
     }
 
     private fun pickGpuDriver() {

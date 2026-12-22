@@ -482,6 +482,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
             else agxLooks.firstOrNull { it.base == preset && it.values == (agxValues[preset] ?: preset.defaults) }?.id
         return SettingsValues(
             saveLocationId = p[Keys.saveLocationId] ?: d.saveLocationId,
+            dngSaveLocationId = p[Keys.dngSaveLocationId],
             falseColorPresetId = p[Keys.falseColorPresetId] ?: d.falseColorPresetId,
             peakingSensitivityId = p[Keys.peakingSensitivityId] ?: d.peakingSensitivityId,
             imageTone = legacyTone,
@@ -694,6 +695,8 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
     private fun encode(p: MutablePreferences, v: SettingsValues) {
         p[Keys.schemaVersion] = CURRENT_SCHEMA_VERSION
         p[Keys.saveLocationId] = v.saveLocationId
+        val dngSaveLocationId = v.dngSaveLocationId
+        if (dngSaveLocationId == null) p.remove(Keys.dngSaveLocationId) else p[Keys.dngSaveLocationId] = dngSaveLocationId
         p[Keys.falseColorPresetId] = v.falseColorPresetId
         p[Keys.peakingSensitivityId] = v.peakingSensitivityId
         // Legacy tone keys mirror RAWR NTRL so pre-v23 readers/downgrades
@@ -1020,6 +1023,7 @@ class SettingsPreferencesRepository(context: Context, private val defaults: Sett
     private object Keys {
         val schemaVersion = intPreferencesKey("settings_schema_version")
         val saveLocationId = stringPreferencesKey("save_location_id")
+        val dngSaveLocationId = stringPreferencesKey("dng_save_location_id")
         val falseColorPresetId = stringPreferencesKey("false_color_preset_id")
         val peakingSensitivityId = stringPreferencesKey("peaking_sensitivity_id")
         val renderExposure = floatPreferencesKey("tone_render_exposure")

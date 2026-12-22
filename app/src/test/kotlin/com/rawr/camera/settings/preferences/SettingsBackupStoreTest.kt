@@ -89,7 +89,8 @@ class SettingsBackupStoreTest {
     @Test fun allSectionCombinationsRoundTripAndPreserveUnselectedValues() {
         val source = defaults.copy(locationTagging = true, lensProfiles = builtIn)
         val current = defaults.copy(lensProfiles = listOf(LensProfile("T", "3")), lastLensId = "T",
-            saveLocationId = "storage.custom", customGpuDriverEnabled = true, customGpuDriverName = "driver")
+            saveLocationId = "storage.custom", dngSaveLocationId = "storage.pictures_raw",
+            customGpuDriverEnabled = true, customGpuDriverName = "driver")
         for (mask in 1 until (1 shl BackupSection.entries.size)) {
             val sections = BackupSection.entries.filterIndexed { i, _ -> mask and (1 shl i) != 0 }.toSet()
             val result = store.prepare(store.read(export(source, sections)), sections).merge(current)
@@ -404,11 +405,14 @@ class SettingsBackupStoreTest {
 
     @Test fun debugSwitchesStayOnThisPhone() {
         val file = temp()
-        file.outputStream().use { store.export(defaults, BackupSection.settingsSections, it) }
+        val source = defaults.copy(dngSaveLocationId = "storage.tree:content://example/alt")
+        file.outputStream().use { store.export(source, BackupSection.settingsSections, it) }
         val written = java.util.zip.ZipFile(file).use { zip ->
             JSONObject(zip.getInputStream(zip.getEntry("settings.json")).bufferedReader().readText())
         }.keys().asSequence().toList()
-        assertEquals(emptyList(), written.filter { it.startsWith("debug_") || it == "save_location_id" || it == "last_lens_id" })
+        assertEquals(emptyList(), written.filter {
+            it.startsWith("debug_") || it == "save_location_id" || it == "dng_save_location_id" || it == "last_lens_id"
+        })
     }
 
     @Test fun theBackupTellsWhereItCameFrom() {

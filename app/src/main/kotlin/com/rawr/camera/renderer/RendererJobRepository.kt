@@ -35,7 +35,8 @@ internal class RendererJobRepository(private val context: Context, private val s
         return RenderJob(j.getString("id"), j.getString("name"), j.optString("capture"),
             j.optString("original"), j.optString("draft"), j.optInt("width"), j.optInt("height"),
             j.optInt("orientation", 1), j.optBoolean("rawr"), j.optDouble("megapixels", 0.0),
-            j.optString("status", "Editing"), j.optString("error"), j.optString("output"), j.optString("runRecipe")).let { job ->
+            j.optString("status", "Editing"), j.optString("error"), j.optString("output"), j.optString("runRecipe"),
+            j.optString("saveLocationId")).let { job ->
                 if (RenderResolution.is200Mp(job.width, job.height) && job.megapixels == 0.0) job.copy(megapixels = 50.0) else job
             }
     }
@@ -54,6 +55,7 @@ internal class RendererJobRepository(private val context: Context, private val s
             put("original", job.original); put("draft", job.draft); put("width", job.width); put("height", job.height)
             put("orientation", job.orientation); put("rawr", job.rawr); put("megapixels", job.megapixels)
             put("runRecipe", job.runRecipe); put("status", job.status); put("error", job.error); put("output", job.output)
+            put("saveLocationId", job.saveLocationId)
         }
         val temp = File(d, "job.tmp")
         FileOutputStream(temp).use { it.write(j.toString().toByteArray()); it.fd.sync() }

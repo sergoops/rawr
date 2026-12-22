@@ -123,10 +123,6 @@ object SettingsReducer {
 
     private fun parentDestination(destination: SettingsDestination): SettingsDestination =
         when ((destination as? SettingsDestination.ChoiceSelector)?.kind) {
-            ChoiceSelectorKind.SaveLocation -> {
-                SettingsDestination.Section(SettingsSection.Storage)
-            }
-
             ChoiceSelectorKind.FalseColorPreset, ChoiceSelectorKind.PeakingSensitivity -> {
                 SettingsDestination.Section(
                     SettingsSection.Monitoring

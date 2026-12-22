@@ -46,6 +46,10 @@ class StillOutputStore(
     private val context: Context,
     private val fdOpener: OutputFdOpener = OutputFdOpener { uri, mode ->
         context.contentResolver.openFileDescriptor(uri, mode)
+    },
+    private val syncDirectory: (File) -> Unit = { dir ->
+        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY, 0)
+        try { Os.fsync(fd) } finally { Os.close(fd) }
     }
 ) {
     data class PreparedFile(val uri: Uri, val fd: Int, val displayName: String)
@@ -72,10 +76,7 @@ class StillOutputStore(
         var conditionalFd: Int = if (output.conditionalDng) output.primaryDng?.fd ?: -1 else -1
     )
 
-    private val journal = CaptureJournal(File(context.filesDir, "still_jobs")) { dir ->
-        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY, 0)
-        try { Os.fsync(fd) } finally { Os.close(fd) }
-    }
+    private val journal = CaptureJournal(File(context.filesDir, "still_jobs"), syncDirectory)
     private val recoveredEntries = ConcurrentHashMap<String, CaptureJournal.Entry>()
     private val recoveryScratch = ConcurrentHashMap<String, List<File>>()
     private val attemptedRecovery = mutableSetOf<String>()
@@ -95,23 +96,25 @@ class StillOutputStore(
         dngEnabled: Boolean = true,
         saveBaseDng: Boolean = true,
         filmFallback: Boolean = false,
-        recipe: String = ""
+        recipe: String = "",
+        dngSaveLocationId: String = saveLocationId
     ): PreparedCapture? {
         val base = captureBaseName(wallClockMillis)
-        val destination = CaptureSaveLocation.fromId(saveLocationId)
+        val jpegDestination = CaptureSaveLocation.fromId(saveLocationId)
+        val dngDestination = CaptureSaveLocation.fromId(dngSaveLocationId)
         require(dngEnabled || jpegEnabled)
         val multiframe = multiframeFrames >= 2
         val conditional = !dngEnabled && jpegEnabled && filmFallback
         val suffix = if (multiframe) "_MF$multiframeFrames" else ""
         val opened = mutableListOf<PreparedFile>()
-        fun target(name: String, mime: String): PreparedFile =
+        fun target(name: String, mime: String, destination: CaptureSaveLocation): PreparedFile =
             checkNotNull(prepareFile(name, mime, destination)).also { opened.add(it) }
         val output = try {
             PreparedCapture(
                 dng = if ((!multiframe && (dngEnabled || conditional)) || (multiframe && dngEnabled && saveBaseDng))
-                    target("$base.dng", "image/x-adobe-dng") else null,
-                mergedDng = if (multiframe && (dngEnabled || conditional)) target("$base$suffix.dng", "image/x-adobe-dng") else null,
-                jpeg = if (jpegEnabled) target("$base$suffix.jpg", "image/jpeg") else null,
+                    target("$base.dng", "image/x-adobe-dng", dngDestination) else null,
+                mergedDng = if (multiframe && (dngEnabled || conditional)) target("$base$suffix.dng", "image/x-adobe-dng", dngDestination) else null,
+                jpeg = if (jpegEnabled) target("$base$suffix.jpg", "image/jpeg", jpegDestination) else null,
                 jobName = "$base.dng", multiframe = multiframe, conditionalDng = conditional,
                 capturedAt = wallClockMillis, recipe = recipe
             )

@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.rawr.camera.renderer.library.DngLibrary
 import com.rawr.camera.settings.model.SettingsCatalog
 import com.rawr.camera.settings.preferences.SettingsPreferencesStore
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +67,7 @@ internal class RendererViewModel(application: Application) : AndroidViewModel(ap
         refreshJob = viewModelScope.launch {
             store.awaitReady()
             withContext(Dispatchers.IO) { store.refresh() }
+            runCatching { DngLibrary.get(getApplication()).requestScan() }
             runCatching { store.resumeInterrupted() }.onFailure { report(it.message) }
             while (isActive) {
                 delay(1_000)
@@ -129,15 +131,17 @@ internal class RendererViewModel(application: Application) : AndroidViewModel(ap
     fun import(uri: Uri) = operation { select(store.import(uri, settings.values.first()).id) }
     fun edit(job: RenderJob) = operation { select(store.edit(job, settings.values.first()).id) }
     fun renderOriginal(job: RenderJob) = operation {
-        val ready = store.edit(job, settings.values.first())
-        store.export(ready.id, original = true)
+        val values = settings.values.first()
+        val ready = store.edit(job, values)
+        store.export(ready.id, original = true, saveLocationId = values.saveLocationId)
     }
     fun renderAll(items: List<Pair<Uri, String>>) {
         store.renderAll(items) { settings.values.first() }
     }
     fun export(id: String) {
         if (state.value.loading || store.busy.value) return
-        runCatching { store.export(id) }.onFailure { report(it.message) }
+        runCatching { store.export(id, saveLocationId = settings.state.value.saveLocationId) }
+            .onFailure { report(it.message) }
     }
     fun backToQueue() { select(null); store.cancel() }
     fun back() {

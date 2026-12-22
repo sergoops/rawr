@@ -62,6 +62,12 @@ import com.rawr.camera.renderer.library.DngConvertState
 import com.rawr.camera.renderer.library.DngConvertTask
 import com.rawr.camera.renderer.library.DngEntry
 import com.rawr.camera.renderer.library.DngLibrary
+import com.rawr.camera.storage.SafIo
+import androidx.core.net.toUri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
 import com.rawr.camera.ui.icons.Icons
 import com.rawr.camera.ui.icons.rounded.Check
 import com.rawr.camera.ui.icons.rounded.ArrowDropDown
@@ -72,11 +78,11 @@ import com.rawr.camera.ui.icons.rounded.Image
 
 /** Library order; persisted per install. */
 internal enum class LibrarySort(val label: String, val comparator: Comparator<DngEntry>) {
-    Newest("Newest first", compareByDescending<DngEntry> { it.taken }.thenByDescending { it.id }),
-    Oldest("Oldest first", compareBy<DngEntry> { it.taken }.thenBy { it.id }),
+    Newest("Newest first", compareByDescending<DngEntry> { it.takenMs }.thenByDescending { it.key }),
+    Oldest("Oldest first", compareBy<DngEntry> { it.takenMs }.thenBy { it.key }),
     Name("Name", compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }),
     Largest("Largest file", compareByDescending<DngEntry> { it.size }),
-    Resolution("Most megapixels", compareByDescending<DngEntry> { it.width.toLong() * it.height }.thenByDescending { it.taken })
+    Resolution("Most megapixels", compareByDescending<DngEntry> { it.width.toLong() * it.height }.thenByDescending { it.takenMs })
 }
 
 /** Library tabs; each is a filter over the same scan. */
@@ -129,13 +135,17 @@ internal fun RendererLibrary(
     var sort by remember {
         mutableStateOf(runCatching { LibrarySort.valueOf(prefs.getString("sort", null).orEmpty()) }.getOrDefault(LibrarySort.Newest))
     }
+    var pendingMediaDeletion by remember { mutableStateOf<List<DngEntry>>(emptyList()) }
+    val scope = rememberCoroutineScope()
     val deleteOriginals = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) {
+            pendingMediaDeletion.forEach { queue.recordDeletion(it, null) }
             queue.dismissResults()
             library.requestScan()
         }
+        pendingMediaDeletion = emptyList()
     }
-    var selected by remember { mutableStateOf(emptySet<Long>()) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
     var access by remember { mutableStateOf(mediaAccess(context)) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         access = mediaAccess(context)
@@ -148,7 +158,7 @@ internal fun RendererLibrary(
         }
     }
     val visible = entries.filter(tab::accepts).sortedWith(sort.comparator)
-    val selection = entries.filter { it.id in selected }
+    val selection = entries.filter { it.key in selected }
 
     Column(Modifier.fillMaxSize().testTag("renderer_library")) {
         PrimaryTabRow(selectedTabIndex = tab.ordinal) {
@@ -175,12 +185,30 @@ internal fun RendererLibrary(
             onCancel = queue::cancelAll,
             onDismiss = queue::dismissResults,
             onDeleteOriginals = {
-                val uris = queue.deletableOriginals().map { it.uri }
-                if (uris.isNotEmpty()) deleteOriginals.launch(
-                    androidx.activity.result.IntentSenderRequest.Builder(
-                        android.provider.MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender
-                    ).build()
-                )
+                val items = queue.deletableOriginals()
+                val media = items.filterNot { it.isDocument }
+                val documents = items.filter { it.isDocument }
+                if (media.isNotEmpty()) {
+                    pendingMediaDeletion = media
+                    deleteOriginals.launch(
+                        androidx.activity.result.IntentSenderRequest.Builder(
+                            android.provider.MediaStore.createDeleteRequest(context.contentResolver, media.map { it.uri }).intentSender
+                        ).build()
+                    )
+                }
+                if (documents.isNotEmpty()) scope.launch {
+                    withContext(Dispatchers.IO) {
+                        documents.forEach { entry ->
+                            val error = runCatching {
+                                val tree = entry.treeUri?.toUri() ?: error("Missing SAF folder")
+                                if (!SafIo.hasWritePermission(context, tree)) error("Folder access was revoked. Choose the folder again.")
+                                SafIo.delete(context, entry.uri)
+                            }.exceptionOrNull()?.message
+                            queue.recordDeletion(entry, error)
+                        }
+                    }
+                    library.requestScan()
+                }
             }
         )
         BulkRenderStatus(bulk, onCancel = onCancelBulk, onDismiss = onDismissBulk)
@@ -207,23 +235,23 @@ internal fun RendererLibrary(
                         }
                         Spacer(Modifier.weight(1f))
                         if (tab == LibraryTab.HighRes && visible.isNotEmpty()) TextButton(onClick = {
-                            selected = visible.filter { it.convertible && it.converted.isEmpty() }.map { it.id }.toSet()
+                            selected = visible.filter { it.convertible && it.converted.isEmpty() }.map { it.key }.toSet()
                         }) { Text("Select unconverted") }
                     }
                 }
-                items(visible, key = { "dng_${it.id}" }) { entry ->
-                    val queued = convert.current?.entry?.id == entry.id || convert.pending.any { it.entry.id == entry.id }
+                items(visible, key = { "dng_${it.key}" }) { entry ->
+                    val queued = convert.current?.entry?.key == entry.key || convert.pending.any { it.entry.key == entry.key }
                     LibraryRow(
                         entry = entry,
                         library = library,
                         selecting = selected.isNotEmpty(),
-                        selected = entry.id in selected,
+                        selected = entry.key in selected,
                         queued = queued,
                         enabled = !busy && !loading,
                         onClick = {
-                            if (selected.isNotEmpty()) selected = selected.toggle(entry.id) else onOpen(entry)
+                            if (selected.isNotEmpty()) selected = selected.toggle(entry.key) else onOpen(entry)
                         },
-                        onLongClick = { selected = selected.toggle(entry.id) }
+                        onLongClick = { selected = selected.toggle(entry.key) }
                     )
                 }
                 if (visible.isEmpty() && !(tab.showsJobs && jobs.isNotEmpty())) item(key = "empty") {
@@ -247,7 +275,7 @@ internal fun RendererLibrary(
     }
 }
 
-private fun Set<Long>.toggle(id: Long) = if (id in this) this - id else this + id
+private fun Set<String>.toggle(id: String) = if (id in this) this - id else this + id
 
 private enum class MediaAccess { None, Partial, Full }
 
@@ -265,8 +293,8 @@ private fun AccessCard(access: MediaAccess, onRequest: () -> Unit) {
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (access == MediaAccess.None) "Allow photo access to list the DNGs on this phone."
-                else "Only selected photos are shared with Rawr.",
+                if (access == MediaAccess.None) "Allow photo access to list DNGs on this phone. The DNG library also lists DNG save folders."
+                else "Only selected photos are shared with Rawr. The DNG library also lists DNG save folders.",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f)
             )
@@ -327,13 +355,13 @@ private fun LibraryRow(
     onLongClick: () -> Unit
 ) {
     // Starts as soon as the row is visible; the thumbnail reads its own orientation.
-    val thumbnail by produceState<Bitmap?>(null, entry.id, entry.modified, entry.error.isBlank()) {
+    val thumbnail by produceState<Bitmap?>(null, entry.key, entry.modifiedMs, entry.error.isBlank()) {
         value = if (entry.error.isBlank()) library.thumbnail(entry) else null
     }
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth().testTag("library_${entry.id}")
+        modifier = Modifier.fillMaxWidth().testTag("library_${entry.key}")
             .clip(RoundedCornerShape(12.dp))
             .combinedClickable(enabled = enabled || selecting, onClick = onClick, onLongClick = onLongClick)
     ) {
