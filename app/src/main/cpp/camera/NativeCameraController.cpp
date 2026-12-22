@@ -806,18 +806,14 @@ struct NativeCameraController::Impl final : CameraEventSink {
             control.flashSequence = false;
             return false;
         }
-        // A merged burst keeps the camera's flash exposure but caps the frame time at 1/30 s through the frame rate
-        // range: its own pick for a far scene is a slow shutter (handshake blur), and the merge cleans the noise. Not
-        // 1/60 s: many cameras have no 60 fps mode, and where one has it, asking for it can move the sensor to a
-        // cropped mode (on one phone the 4096x3072 frames came with their last 512 rows empty, a black band on the
-        // merged photo). 30 fps stays in the viewfinder's sensor mode.
-        const bool fastBurst = count > 1;
-        const auto stillIntent = [fastBurst](CameraRequest* r) {
+        // Do not pin AE_TARGET_FPS_RANGE on the flash still/burst requests: on vivo,
+        // a fixed 30/60 fps range makes the HAL report FLASH_STATE_READY instead of
+        // FIRED on every burst frame, so the merged photo is unlit. Both the single
+        // and burst requests inherit the repeating request's viewfinder range, which
+        // also keeps the burst in the viewfinder's sensor mode (no cropped mode with
+        // empty bottom rows).
+        const auto stillIntent = [](CameraRequest* r) {
             const uint8_t intent = ACAMERA_CONTROL_CAPTURE_INTENT_STILL_CAPTURE;
-            if (fastBurst) {
-                const int32_t fps[2] = {30, 30};
-                (void)r->setI32(ACAMERA_CONTROL_AE_TARGET_FPS_RANGE, 2, fps);
-            }
             return r->setU8(ACAMERA_CONTROL_CAPTURE_INTENT, 1, &intent) == ACAMERA_OK;
         };
         if (count > 1) flashBurstTag.store(requestId, std::memory_order_relaxed);
