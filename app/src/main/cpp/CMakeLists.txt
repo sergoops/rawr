@@ -440,6 +440,12 @@ set_source_files_properties(renderer/LinearResample.cpp renderer/DngSource.cpp r
 # the test device; -O3 brings it to thumbnail time. Same rationale as above.
 set_source_files_properties(encoding/jpeg/JpegCaptureWriter.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 
+# The DNG NoiseProfile fit runs once per merged capture on the save path.
+# At -O0 the metadata stage costs 588-823 ms on the test device; explicitly
+# pin -O2 in every variant so Debug and release use the same optimization
+# level for this TU (release already defaults to -O2; repeated -O2 is harmless).
+set_source_files_properties(encoding/dng/DngNoiseMeasure.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+
 # A burst journals ~650 MB of byte vectors. At -O0, libc++'s value construction
 # and trivial destruction walk every byte: ~5 seconds on the test device before
 # counting any GPU or disk work. Keep symbols/assertions, but optimize these
