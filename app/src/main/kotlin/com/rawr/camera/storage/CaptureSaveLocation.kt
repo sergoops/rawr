@@ -21,7 +21,7 @@ internal data class CaptureSaveLocation(
     val volumeName: String = MediaStore.VOLUME_EXTERNAL_PRIMARY
 ) {
     companion object {
-        private const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
+        const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
         val IMAGE_ROOTS = setOf("DCIM", "Pictures")
         val VIDEO_ROOTS = setOf("DCIM", "Movies", "Pictures")
 

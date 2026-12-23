@@ -76,6 +76,8 @@ class SettingsModelTest {
 
     @Test fun factoryDefaultsMatchShippedSetup() {
         val v = PersistentSettingsController().state.value.values
+        assertEquals(v.saveLocationId, v.effectiveDngSaveLocationId)
+        assertNull(v.dngSaveLocationId)
         // Multiframe stays off, but is set up for HDR+ over 16 frames.
         assertFalse(v.experimentalMultiframeEnabled)
         assertEquals(MultiframeMergeAlgorithm.Rexture, v.multiframeTuning.mergeAlgorithm)
@@ -163,6 +165,50 @@ class SettingsModelTest {
         )
     }
 
+    @Test fun alternativeDngSaveLocationFollowsOrOverridesSharedSaveLocation() {
+        val controller = PersistentSettingsController()
+        assertEquals("storage.dcim_camera", controller.state.value.values.effectiveDngSaveLocationId)
+
+        controller.dispatch(SetDngSaveLocationTree("content://tree/alt"))
+        assertEquals("storage.tree:content://tree/alt", controller.state.value.values.dngSaveLocationId)
+        assertEquals("storage.tree:content://tree/alt", controller.state.value.values.effectiveDngSaveLocationId)
+        assertEquals("storage.tree:content://tree/alt", controller.state.value.runtime.effective.dngSaveLocationId)
+
+        controller.dispatch(ResetSaveLocation(SaveLocationTarget.DngSaveLocation))
+        assertNull(controller.state.value.values.dngSaveLocationId)
+        assertEquals("storage.dcim_camera", controller.state.value.values.effectiveDngSaveLocationId)
+        assertEquals("storage.dcim_camera", controller.state.value.runtime.effective.dngSaveLocationId)
+
+        controller.dispatch(SetSaveLocationTree("content://tree/shared"))
+        controller.dispatch(SetDngSaveLocationTree("content://tree/alt"))
+        controller.dispatch(ResetSaveLocation(SaveLocationTarget.SaveLocation))
+        assertEquals("storage.dcim_camera", controller.state.value.values.saveLocationId)
+        assertEquals("storage.tree:content://tree/alt", controller.state.value.values.effectiveDngSaveLocationId)
+
+        controller.dispatch(ResetSaveLocation(SaveLocationTarget.DngSaveLocation))
+        controller.dispatch(SetSaveLocationTree("content://tree/shared"))
+        assertNull(controller.state.value.values.dngSaveLocationId)
+        assertEquals("storage.tree:content://tree/shared", controller.state.value.values.effectiveDngSaveLocationId)
+        assertEquals("storage.tree:content://tree/shared", controller.state.value.runtime.effective.dngSaveLocationId)
+
+        controller.dispatch(
+            RestorePersistentSettings(
+                controller.state.value.values.copy(
+                    saveLocationId = "storage.dcim_camera",
+                    dngSaveLocationId = null
+                )
+            )
+        )
+        controller.dispatch(
+            ApplySettingsCapabilities(
+                controller.state.value.capabilities.copy(
+                    saveLocationChoices = listOf(ChoiceCandidate("storage.dcim_camera", "Internal storage / DCIM/Camera"))
+                )
+            )
+        )
+        assertEquals("storage.dcim_camera", controller.state.value.runtime.effective.dngSaveLocationId)
+    }
+
     @Test fun selectorUsesStableCandidateIdentity() {        val controller = PersistentSettingsController()
         controller.dispatch(SetChoice(ChoiceSelectorKind.MaxPostGain, "gain.200"))
         assertEquals("gain.200", controller.state.value.values.maxPostGainId)
@@ -178,7 +224,14 @@ class SettingsModelTest {
                 initialState = SettingsFixtures.initialState(),
                 defaults = SettingsFixtures.initialState().values
             )
-        controller.dispatch(SetChoice(ChoiceSelectorKind.SaveLocation, "storage.pictures_raw"))
+        controller.dispatch(
+            RestorePersistentSettings(
+                controller.state.value.values.copy(
+                    saveLocationId = "storage.pictures_raw",
+                    dngSaveLocationId = "storage.pictures_raw"
+                )
+            )
+        )
         controller.dispatch(SetChoice(ChoiceSelectorKind.FalseColorPreset, "monitor.falsecolor.skin"))
         controller.dispatch(SetChoice(ChoiceSelectorKind.PeakingSensitivity, "peaking.high"))
         controller.dispatch(SetChoice(ChoiceSelectorKind.MaxPostGain, "gain.200"))
@@ -203,6 +256,7 @@ class SettingsModelTest {
         assertEquals(preferred, controller.state.value.values)
         with(controller.state.value.runtime.effective) {
             assertNull(saveLocationId)
+            assertNull(dngSaveLocationId)
             assertNull(falseColorPresetId)
             assertNull(peakingSensitivityId)
             assertEquals("output.srgb", outputColorSpaceId)

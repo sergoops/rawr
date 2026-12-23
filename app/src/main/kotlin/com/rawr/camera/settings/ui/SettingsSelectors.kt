@@ -12,7 +12,6 @@ import com.rawr.camera.settings.model.options
 import com.rawr.camera.settings.model.SettingsUiState
 
 internal fun selectorTitle(kind: ChoiceSelectorKind): String = when (kind) {
-    ChoiceSelectorKind.SaveLocation -> "Save Location"
     ChoiceSelectorKind.FalseColorPreset -> "False Color Preset"
     ChoiceSelectorKind.PeakingSensitivity -> "Peaking Sensitivity"
     ChoiceSelectorKind.OutputColorSpace -> "Output Color Space"
@@ -25,7 +24,11 @@ internal fun selectorTitle(kind: ChoiceSelectorKind): String = when (kind) {
 }
 
 @Composable
-internal fun ChoiceSelectorScreen(state: SettingsUiState, kind: ChoiceSelectorKind, dispatch: SettingsDispatch) {
+internal fun ChoiceSelectorScreen(
+    state: SettingsUiState,
+    kind: ChoiceSelectorKind,
+    dispatch: SettingsDispatch
+) {
     val selector = selectorModel(state, kind)
     SettingsPageContainer(testTag = SettingsTestTags.selectorRoot(kind.name)) {
         SettingsGroup {
@@ -75,10 +78,6 @@ internal fun SelectorDropdownRow(
 private data class SelectorModel(val choices: List<ChoiceCandidate>, val selectedId: String)
 
 private fun selectorModel(state: SettingsUiState, kind: ChoiceSelectorKind): SelectorModel = when (kind) {
-    ChoiceSelectorKind.SaveLocation -> {
-        SelectorModel(state.capabilities.saveLocationChoices, state.values.saveLocationId)
-    }
-
     ChoiceSelectorKind.FalseColorPreset -> {
         SelectorModel(
             state.capabilities.falseColorPresets.map { ChoiceCandidate(it.id, it.displayName, it.description) },

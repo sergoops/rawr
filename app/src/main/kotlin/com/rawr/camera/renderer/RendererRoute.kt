@@ -140,7 +140,10 @@ internal fun RendererRoute(viewModel: RendererViewModel, onExit: () -> Unit) {
                         notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                         viewModel.renderOriginal(item)
                     },
-                    onRemove = viewModel::askRemove
+                    onRemove = viewModel::askRemove,
+                    originalDeletion = viewModel.originalDeletion.collectAsStateWithLifecycle().value,
+                    onBeginDeleteOriginals = viewModel::beginOriginalDeletion,
+                    onFinishDeleteOriginals = viewModel::finishOriginalDeletion
                 )
             }
         }

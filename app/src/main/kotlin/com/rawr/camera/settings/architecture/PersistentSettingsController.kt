@@ -94,7 +94,7 @@ class PersistentSettingsController(
             is ReportAntiFlickerApplication,
             is ReportImageToneApplication -> reduceRuntimeSettings(state, action, defaults)
 
-            is SetSaveLocationTree, is SetPipelineDiagnosticsEnabled, is SetExperimentalZeroCopyEnabled,
+            is SetSaveLocationTree, is SetDngSaveLocationTree, is ResetSaveLocation, is SetPipelineDiagnosticsEnabled, is SetExperimentalZeroCopyEnabled,
             is SetSaveBaseDng, is SetExperimentalMultiframeEnabled, is SetUltraHdrEnabled, is SetAePriorityDisabled, is SetFaceDetectionEnabled,
             is SetRawrAeSettings,
             is SetPersistentEngineEnabled, is SetLookEngineEnabled, is SetLook, is SetCustomGpuDriverEnabled, is SetCustomGpuDriverInstalled,
